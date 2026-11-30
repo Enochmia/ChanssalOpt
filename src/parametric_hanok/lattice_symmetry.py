@@ -1,27 +1,33 @@
 """Micro-scale Korean traditional window lattice (*Changsal*) symmetry engine.
 
-Implements the 6 structurally constructible Korean wallpaper symmetry groups
-using exact 2D homogeneous affine transformation matrices and Shapely boolean
+Implements authentic Korean traditional *Changsal* geometric patterns using
+exact 2D homogeneous affine transformation matrices and Shapely boolean
 geometry (all spatial quantities in **meters**; CAD exporters convert to mm):
 
-- ``pmm``: Tti-sal (띠살) / A-ja-sal (아자살) — orthogonal anisotropic rhythm
-- ``cmm``: Yong-ja-sal (용자살) — centered rectangular orthogonal reflection
-- ``p4``:  Wan-ja-sal (완자살 · 卍) — 90 deg chiral rotational interlocking bars
-- ``p4m``: Jeong-ja-sal (정자살) & 45 deg Bit-sal (빗살) — 4-fold dihedral grid
-- ``p6m``: Gwigap-sal (귀갑살 · 소슬빗살) — 60 deg hexagonal 3-way intersections
-- ``p2``:  Modified Rotational Lattice (변형 회전살) — 180 deg rotational bars
+- ``TTI_SAL`` (띠살, ``pmm``): dense vertical stiles with banded horizontal rails
+- ``A_JA_SAL`` (아자살 · 亞, ``pmm``): central square framed by 亞-shaped orthogonal bars
+- ``JEONG_JA_SAL`` (정자살 · 井, ``p4m``): uniform orthogonal square grid
+- ``BIT_SAL`` (빗살, ``p4m``): pure 45°/135° diagonal rhombus lattice (no orthogonal bars)
+- ``GYEOKJA_BIT_SAL`` (격자빗살 · 격자교살, ``p4m``): orthogonal grid + 45°/135° diagonals
+- ``YONG_JA_SAL`` (용자살 · 用, ``pmm``): sparse open rectangular lattice for bright *Yeongchang*
+- ``WAN_JA_SAL`` (완자살, ``p4m``): interlocking squares with mitered corner junctions
+- ``GWIGAP_SAL`` (귀갑살, ``p6m``): 60° hexagonal tortoiseshell honeycomb
+- ``SUTDAE_SAL`` (숫대살 · 줏대살, ``cmm``): woven counting-rod (*Sangaji*) orthogonal bars
+- ``SOSEUL_TRI_SAL`` (세모솟을빗살, ``p6m``): 30°/150° diagonals + verticals at intersections
+- ``SOSEUL_HEX_SAL`` (육모솟을빗살, ``p6m``): 30°/150° diagonals + verticals at midpoints
 
 4-Stage Computational Geometry Pipeline
 ---------------------------------------
 1. **Affine Group Generation:** Apply 3x3 homogeneous rotation, reflection, and
-   translation matrices to each group's fundamental domain centerlines.
+   translation matrices to each pattern's fundamental domain centerlines.
 2. **Duplicate Coincident Edge Removal:** Quantize segment endpoints to
    ``tol_mm`` (default 1e-4 mm = 1e-7 m), canonicalize endpoint order
    (``p0 < p1``), and remove duplicates so laser/CNC cutters never burn a path
    twice.
 3. **Rectangular Frame Clipping & Connectivity Verification:** Clip centerlines
-   to the inner *Ulgeomi* aperture via Shapely ``.intersection()`` and verify
-   graph connectivity (zero floating segments).
+   to the inner *Ulgeomi* aperture via Shapely ``.intersection()``, strip
+   segments collinear with the outer frame boundary (preventing uneven frame
+   notches), and verify graph connectivity (zero floating segments).
 4. **Boolean Union & Physical Metrics:** Buffer centerlines by ``bar_w / 2``,
    merge with the outer frame ring via ``shapely.unary_union`` to eliminate
    double-counted ``bar_w^2`` intersection areas, and compute exact wood area
@@ -43,31 +49,50 @@ from shapely.ops import unary_union
 
 
 class PatternType(str, Enum):
-    """Supported Korean traditional *Changsal* patterns mapped to 6 wallpaper groups."""
+    """Authentic Korean traditional *Changsal* patterns mapped to wallpaper groups."""
 
-    TTI_SAL = "pmm"            # 띠살 / 아자살 (pmm)
-    YONG_JA_SAL = "cmm"        # 용자살 (cmm)
-    WAN_JA_SAL = "p4"          # 완자살 · 卍 (p4)
-    JEONG_JA_SAL = "p4m"       # 정자살 (p4m orthogonal)
-    BIT_SAL = "p4m_diag"       # 45° 빗살 (p4m diagonal)
-    GWIGAP_SAL = "p6m"         # 귀갑살 · 소슬빗살 (p6m)
-    ROTATIONAL_P2 = "p2"       # 변형 회전살 (p2)
+    TTI_SAL = "pmm"                     # 띠살 (pmm)
+    A_JA_SAL = "pmm_aja"                # 아자살 · 亞 (pmm)
+    JEONG_JA_SAL = "p4m"                # 정자살 · 井 (p4m)
+    BIT_SAL = "p4m_diag"                # 빗살 · 순수 45°/135° (p4m)
+    GYEOKJA_BIT_SAL = "p4m_grid_diag"   # 격자빗살 · 격자교살 (p4m)
+    YONG_JA_SAL = "cmm"                 # 용자살 · 用 (pmm)
+    WAN_JA_SAL = "p4"                   # 완자살 · 연귀짜임 겹사각형 (p4m)
+    GWIGAP_SAL = "p6m"                  # 귀갑살 · 정육각 (p6m)
+    SUTDAE_SAL = "cmm_sutdae"           # 숫대살 · 줏대살 (cmm)
+    SOSEUL_TRI_SAL = "p6m_soseul_tri"   # 세모솟을빗살 (p6m)
+    SOSEUL_HEX_SAL = "p6m_soseul_hex"   # 육모솟을빗살 (p6m)
 
     @property
     def wallpaper_group(self) -> str:
         """Return canonical IUCr wallpaper group symbol."""
-        if self is PatternType.BIT_SAL:
+        if self in (PatternType.TTI_SAL, PatternType.A_JA_SAL, PatternType.YONG_JA_SAL):
+            return "pmm"
+        if self is PatternType.SUTDAE_SAL:
+            return "cmm"
+        if self in (
+            PatternType.JEONG_JA_SAL,
+            PatternType.BIT_SAL,
+            PatternType.GYEOKJA_BIT_SAL,
+            PatternType.WAN_JA_SAL,
+        ):
             return "p4m"
+        if self in (
+            PatternType.GWIGAP_SAL,
+            PatternType.SOSEUL_TRI_SAL,
+            PatternType.SOSEUL_HEX_SAL,
+        ):
+            return "p6m"
         return self.value
 
 
 WALLPAPER_SIX_CORE: tuple[PatternType, ...] = (
     PatternType.TTI_SAL,
-    PatternType.YONG_JA_SAL,
-    PatternType.WAN_JA_SAL,
+    PatternType.A_JA_SAL,
     PatternType.JEONG_JA_SAL,
+    PatternType.BIT_SAL,
+    PatternType.WAN_JA_SAL,
     PatternType.GWIGAP_SAL,
-    PatternType.ROTATIONAL_P2,
 )
 
 Segment2D = tuple[tuple[float, float], tuple[float, float]]
@@ -131,9 +156,19 @@ def mat_scale(sx: float, sy: float) -> np.ndarray:
 
 def mat_rotate(angle_deg: float, cx: float = 0.0, cy: float = 0.0) -> np.ndarray:
     """Return 3x3 counter-clockwise rotation matrix about ``(cx, cy)``."""
-    rad = math.radians(angle_deg)
-    c = math.cos(rad)
-    s = math.sin(rad)
+    norm_deg = angle_deg % 360.0
+    if abs(norm_deg) < 1e-12 or abs(norm_deg - 360.0) < 1e-12:
+        c, s = 1.0, 0.0
+    elif abs(norm_deg - 90.0) < 1e-12:
+        c, s = 0.0, 1.0
+    elif abs(norm_deg - 180.0) < 1e-12:
+        c, s = -1.0, 0.0
+    elif abs(norm_deg - 270.0) < 1e-12:
+        c, s = 0.0, -1.0
+    else:
+        rad = math.radians(angle_deg)
+        c = math.cos(rad)
+        s = math.sin(rad)
     rot = np.array(
         [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]],
         dtype=float,
@@ -239,80 +274,120 @@ def get_point_group_matrices(
 def _fundamental_domain_unit_segments(pattern: PatternType) -> list[Segment2D]:
     """Return fundamental-domain centerlines in canonical unit-cell coordinates.
 
-    For rectangular/square groups (``pmm``, ``cmm``, ``p4``, ``p4m``, ``p2``),
-    the unit cell is ``[0, 1] x [0, 1]`` centered at ``(0.5, 0.5)``.
-    For hexagonal ``p6m``, the unit cell is centered at ``(0.0, 0.0)`` with
-    lattice spacing ``a = 1.0`` (dual hexagon vertex radius ``1 / sqrt(3)``).
+    For rectangular/square patterns, the unit cell is ``[0, 1] x [0, 1]``
+    centered at ``(0.5, 0.5)``.
+    For hexagonal ``p6m`` patterns (``GWIGAP_SAL``, ``SOSEUL_TRI_SAL``,
+    ``SOSEUL_HEX_SAL``), the unit cell is centered at ``(0.0, 0.0)`` with
+    lattice spacing ``a = 1.0``.
     """
     if pattern is PatternType.TTI_SAL:
-        # pmm fundamental domain [0, 0.5]^2: continuous vertical stile + banded
-        # horizontal rails creating classic Korean Tti-sal anisotropic rhythm.
+        # 띠살 (pmm): continuous vertical stiles + banded horizontal rails.
         return [
             ((0.0, 0.0), (0.0, 0.5)),
             ((0.0, 0.0), (0.5, 0.0)),
             ((0.0, 0.20), (0.5, 0.20)),
         ]
 
-    if pattern is PatternType.YONG_JA_SAL:
-        # cmm fundamental domain: orthogonal perimeter + centered interlocking
-        # Yong-ja sub-bars meeting cell center (0.5, 0.5) and edge midpoints.
+    if pattern is PatternType.A_JA_SAL:
+        # 아자살 · 亞 (pmm): exact 5x7 integer-grid fundamental quadrant [0,0.5]^2.
+        # Central 3x3 open square [1/5,4/5] x [2/7,5/7], three 1x1 boxes above
+        # and below, side 1x1 square flanked by 1x2 vertical slots, and double
+        # horizontal bridge rectangles connecting stacked 亞 motifs.
         return [
-            ((0.0, 0.0), (0.0, 0.5)),
             ((0.0, 0.0), (0.5, 0.0)),
-            ((0.0, 0.25), (0.25, 0.25)),
-            ((0.25, 0.25), (0.25, 0.5)),
-            ((0.25, 0.25), (0.5, 0.25)),
-            ((0.5, 0.25), (0.5, 0.5)),
-        ]
-
-    if pattern is PatternType.WAN_JA_SAL:
-        # p4 chiral fundamental domain (strictly NO mirror symmetry):
-        # Single interlocking swastika (卍) arm from center (0.5, 0.5) to the
-        # right 2-fold midpoint (1.0, 0.5). Replicated by R0, R90, R180, R270,
-        # all four arms connect seamlessly across adjacent tile midpoints.
-        return [
-            ((0.50, 0.50), (0.50, 0.75)),
-            ((0.50, 0.75), (0.85, 0.75)),
-            ((0.85, 0.75), (0.85, 0.50)),
-            ((0.85, 0.50), (1.00, 0.50)),
+            ((0.0, 1.0 / 7.0), (0.5, 1.0 / 7.0)),
+            ((1.0 / 5.0, 2.0 / 7.0), (0.5, 2.0 / 7.0)),
+            ((0.0, 3.0 / 7.0), (1.0 / 5.0, 3.0 / 7.0)),
+            ((0.0, 0.0), (0.0, 0.5)),
+            ((1.0 / 5.0, 1.0 / 7.0), (1.0 / 5.0, 0.5)),
+            ((2.0 / 5.0, 0.0), (2.0 / 5.0, 2.0 / 7.0)),
         ]
 
     if pattern is PatternType.JEONG_JA_SAL:
-        # p4m orthogonal square grid fundamental domain edge.
+        # 정자살 · 井 (p4m): uniform orthogonal square grid.
         return [
             ((1.0, 0.5), (1.0, 1.0)),
         ]
 
     if pattern is PatternType.BIT_SAL:
-        # p4m 45-degree diagonal Bit-sal fundamental domain: cell boundary +
-        # diagonal strut from center (0.5, 0.5) to corner (1.0, 1.0).
+        # 빗살 · 교살 (p4m): pure 45° / 135° diagonal rhombus lattice (NO
+        # orthogonal horizontal/vertical crossbars).
+        return [
+            ((0.5, 0.5), (1.0, 1.0)),
+        ]
+
+    if pattern is PatternType.GYEOKJA_BIT_SAL:
+        # 격자빗살 · 격자교살 (p4m): orthogonal grid + 45° / 135° diagonals.
         return [
             ((1.0, 0.5), (1.0, 1.0)),
             ((0.5, 0.5), (1.0, 1.0)),
         ]
 
+    if pattern is PatternType.YONG_JA_SAL:
+        # 용자살 · 用 (pmm): simple, open orthogonal grid with minimal bars
+        # for maximum daylight transmittance (traditionally used in Yeongchang).
+        return [
+            ((0.0, 0.0), (0.0, 0.5)),
+            ((0.0, 0.0), (0.5, 0.0)),
+        ]
+
+    if pattern is PatternType.WAN_JA_SAL:
+        # 완자살 (p4m): exact 8x8 integer-grid traditional Korean interlocking-
+        # square lattice ("사각형의 네 귀를 다른 사각형의 변으로 물려놓은 형식").
+        # Quadrant [0, 0.5]^2 mirrored/rotated across (0.5, 0.5):
+        # - Central cross (x=4/8, y=4/8) inside central + opening
+        # - Interlocking square at [2/8, 6/8]^2 with four 1x1 mitered corners
+        # - Interrupted frame rails at 3/8, 5/8 creating four L-shaped channels
+        # - Outer continuous rails at 1/8, 7/8 and seam rails at 0, 1.
+        return [
+            ((0.0, 0.0), (0.0, 0.5)),
+            ((0.0, 0.0), (0.5, 0.0)),
+            ((0.125, 0.0), (0.125, 0.5)),
+            ((0.0, 0.125), (0.5, 0.125)),
+            ((0.25, 0.25), (0.25, 0.5)),
+            ((0.25, 0.25), (0.5, 0.25)),
+            ((0.375, 0.0), (0.375, 0.375)),
+            ((0.0, 0.375), (0.375, 0.375)),
+            ((0.5, 0.0), (0.5, 0.5)),
+            ((0.0, 0.5), (0.5, 0.5)),
+        ]
+
     if pattern is PatternType.GWIGAP_SAL:
-        # p6m honeycomb (Gwigap-sal) fundamental domain: half-edge of regular
-        # hexagon centered at (0, 0) with flat-to-flat spacing a = 1.0.
+        # 귀갑살 (p6m): regular hexagonal tortoiseshell honeycomb centered at
+        # (0, 0) with flat-to-flat spacing a = 1.0.
         h = 1.0 / (2.0 * math.sqrt(3.0))
         return [
             ((0.5, 0.0), (0.5, h)),
         ]
 
-    if pattern is PatternType.ROTATIONAL_P2:
-        # p2 strictly 180-deg rotational lattice (no mirror, no 4-fold):
-        # Stepped S-bar connecting bottom/left frame edges through center.
-        # Bottom rail is split at x=0.35 and x=0.65 so T-junctions share
-        # exact vertices with the rotated twin cell above.
+    if pattern is PatternType.SOSEUL_TRI_SAL:
+        # 세모솟을빗살 (p6m): 30° / 150° diagonals + vertical bars passing
+        # through every diagonal intersection (equilateral triangle lattice).
         return [
-            ((0.00, 0.00), (0.00, 0.50)),
-            ((0.00, 0.00), (0.35, 0.00)),
-            ((0.35, 0.00), (0.65, 0.00)),
-            ((0.65, 0.00), (1.00, 0.00)),
-            ((0.35, 0.00), (0.35, 0.65)),
-            ((0.35, 0.65), (0.50, 0.65)),
-            ((0.50, 0.65), (0.50, 0.50)),
+            ((0.0, 0.0), (0.0, 0.5)),
         ]
+
+    if pattern is PatternType.SOSEUL_HEX_SAL:
+        # 육모솟을빗살 (p6m): 30° / 150° diagonals + vertical bars passing
+        # through midpoints between diagonal intersections (trihexagonal).
+        r = math.sqrt(3.0) / 4.0
+        return [
+            ((r, 0.0), (r, 0.5)),
+        ]
+
+    if pattern is PatternType.SUTDAE_SAL:
+        # 숫대살 · 줏대살 (cmm): 4x4 woven counting-rod (산가지) unit cell
+        # alternating 3x1 horizontal and 1x3 vertical bars around 1x1 squares.
+        segs: list[Segment2D] = []
+        for iy, xs in ((0, (1, 2, 3)), (1, (1, 2, 3)), (2, (0, 1, 3)), (3, (0, 1, 3))):
+            y = iy / 4.0
+            for ix in xs:
+                segs.append(((ix / 4.0, y), ((ix + 1) / 4.0, y)))
+        for ix, ys in ((0, (0, 1, 3)), (1, (0, 1, 3)), (2, (1, 2, 3)), (3, (1, 2, 3))):
+            x = ix / 4.0
+            for iy in ys:
+                segs.append(((x, iy / 4.0), (x, (iy + 1) / 4.0)))
+        return segs
 
     raise ValueError(f"Unsupported pattern type: {pattern!r}")
 
@@ -320,25 +395,24 @@ def _fundamental_domain_unit_segments(pattern: PatternType) -> list[Segment2D]:
 def _generate_unit_cell_segments(pattern: PatternType) -> list[Segment2D]:
     """Generate one complete unit cell by applying point-group matrices."""
     fd = _fundamental_domain_unit_segments(pattern)
-    group = pattern.wallpaper_group
 
+    # SUTDAE_SAL already defines its complete periodic [0, 1]^2 woven cell
+    if pattern is PatternType.SUTDAE_SAL:
+        return list(fd)
+
+    group = pattern.wallpaper_group
     if group == "p6m":
         mats = get_point_group_matrices("p6m", cx=0.0, cy=0.0)
+    elif pattern is PatternType.WAN_JA_SAL:
+        # Fundamental quadrant [0, 0.5]^2 already has diagonal symmetry; pmm
+        # reflection generates the complete p4m-symmetric 8x8 unit cell cleanly.
+        mats = get_point_group_matrices("pmm", cx=0.5, cy=0.5)
     else:
         mats = get_point_group_matrices(group, cx=0.5, cy=0.5)
 
     cell_segs: list[Segment2D] = []
     for mat in mats:
         cell_segs.extend(apply_affine_to_segments(fd, mat))
-
-    # cmm also carries a centered lattice translation (0.5, 0.5)
-    if group == "cmm":
-        centered_motif: list[Segment2D] = [
-            ((0.5, 0.0), (0.5, 0.25)),
-            ((0.0, 0.5), (0.25, 0.5)),
-        ]
-        for mat in mats:
-            cell_segs.extend(apply_affine_to_segments(centered_motif, mat))
 
     return cell_segs
 
@@ -410,6 +484,30 @@ def _extract_linestrings(geom) -> list[LineString]:
     return []
 
 
+def _lies_on_rect_boundary(
+    line: LineString,
+    ox: float,
+    oy: float,
+    inner_w: float,
+    inner_h: float,
+    tol: float = 1e-8,
+) -> bool:
+    """Return True if an entire LineString lies collinearly along the frame inner edge."""
+    coords = list(line.coords)
+    if len(coords) < 2:
+        return True
+    xs = [float(c[0]) for c in coords]
+    ys = [float(c[1]) for c in coords]
+    x_max = ox + inner_w
+    y_max = oy + inner_h
+    return (
+        all(abs(x - ox) <= tol for x in xs)
+        or all(abs(x - x_max) <= tol for x in xs)
+        or all(abs(y - oy) <= tol for y in ys)
+        or all(abs(y - y_max) <= tol for y in ys)
+    )
+
+
 def _generate_clipped_centerlines_raw(
     pattern: PatternType | str,
     inner_box: tuple[float, float],
@@ -431,7 +529,7 @@ def _generate_clipped_centerlines_raw(
 
     raw_lines: list[LineString] = []
 
-    if pat.wallpaper_group == "p6m":
+    if pat is PatternType.GWIGAP_SAL:
         # Hexagonal lattice basis vectors scaled to fit ~nx columns across inner_w
         a = inner_w / float(nx)
         a1 = (a, 0.0)
@@ -460,23 +558,54 @@ def _generate_clipped_centerlines_raw(
                 t_mat = mat_translate(tx, ty)
                 for p0, p1 in apply_affine_to_segments(scaled_unit, t_mat):
                     raw_lines.append(LineString([p0, p1]))
+    elif pat in (PatternType.SOSEUL_TRI_SAL, PatternType.SOSEUL_HEX_SAL):
+        # Vertical-aligned hexagonal basis: vertical bars at 90 deg, diagonals at
+        # 30 deg & 150 deg, with column pitch dx = inner_w / nx.
+        dx = inner_w / float(nx)
+        a = 2.0 * dx / math.sqrt(3.0)
+        a1 = (dx, 0.5 * a)
+        a2 = (0.0, a)
+        scale_mat = mat_scale(a, a)
+        scaled_unit = apply_affine_to_segments(unit_segs, scale_mat)
+
+        j_min = -int(math.ceil(nx * 0.5)) - 2
+        j_max = int(math.ceil(inner_h / a)) + 2
+        for i in range(-2, nx + 3):
+            for j in range(j_min, j_max + 1):
+                tx = ox + i * a1[0] + j * a2[0]
+                ty = oy + i * a1[1] + j * a2[1]
+                if (
+                    tx + a < ox - a
+                    or tx - a > ox + inner_w + a
+                    or ty + a < oy - a
+                    or ty - a > oy + inner_h + a
+                ):
+                    continue
+                t_mat = mat_translate(tx, ty)
+                for p0, p1 in apply_affine_to_segments(scaled_unit, t_mat):
+                    raw_lines.append(LineString([p0, p1]))
     else:
-        cell_w = inner_w / float(nx)
-        cell_h = inner_h / float(ny)
+        eff_nx = max(2, nx) if pat is PatternType.YONG_JA_SAL else nx
+        eff_ny = max(2, ny) if pat is PatternType.YONG_JA_SAL else ny
+        cell_w = inner_w / float(eff_nx)
+        cell_h = inner_h / float(eff_ny)
         scale_mat = mat_scale(cell_w, cell_h)
         scaled_unit = apply_affine_to_segments(unit_segs, scale_mat)
 
-        for j in range(ny):
-            for i in range(nx):
+        for j in range(eff_ny):
+            for i in range(eff_nx):
                 t_mat = mat_translate(ox + i * cell_w, oy + j * cell_h)
                 for p0, p1 in apply_affine_to_segments(scaled_unit, t_mat):
                     raw_lines.append(LineString([p0, p1]))
 
-    # Clip all segments strictly to the interior opening rectangle
+    # Clip all segments strictly to the interior opening rectangle and exclude
+    # segments collinear with the Ulgeomi frame boundary (prevents uneven notches).
     clipped: list[LineString] = []
     for line in raw_lines:
         inter = line.intersection(clip_rect)
-        clipped.extend(_extract_linestrings(inter))
+        for seg in _extract_linestrings(inter):
+            if not _lies_on_rect_boundary(seg, ox, oy, inner_w, inner_h):
+                clipped.append(seg)
     return clipped
 
 

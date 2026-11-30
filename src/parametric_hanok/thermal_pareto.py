@@ -313,8 +313,8 @@ def compute_pattern_pareto_front(
     preset: GlazingPreset | GlazingPresetKey | str,
     shading: Optional[AnnualSolarResult] = None,
     frame_w: float = 0.04,
-    nx_values: Sequence[int] = (3, 4, 5, 6),
-    ny_values: Sequence[int] = (4, 6, 8),
+    nx_values: Optional[Sequence[int]] = None,
+    ny_values: Optional[Sequence[int]] = None,
     bar_w_values: Sequence[float] = (0.012, 0.016, 0.020, 0.026, 0.032),
 ) -> ParetoFrontResult:
     """Run hybrid discrete–continuous Pareto sweep over ``(nx, ny, bar_w)``.
@@ -326,6 +326,24 @@ def compute_pattern_pareto_front(
     """
     pat = PatternType(pattern) if isinstance(pattern, str) else pattern
     p = preset if isinstance(preset, GlazingPreset) else get_glazing_preset(preset)
+
+    if nx_values is None:
+        if pat is PatternType.WAN_JA_SAL:
+            nx_values = (1, 2)
+        elif pat in (PatternType.A_JA_SAL, PatternType.SUTDAE_SAL):
+            nx_values = (1, 2, 3)
+        elif pat is PatternType.YONG_JA_SAL:
+            nx_values = (2, 3)
+        else:
+            nx_values = (3, 4, 5, 6)
+
+    if ny_values is None:
+        if pat in (PatternType.WAN_JA_SAL, PatternType.A_JA_SAL, PatternType.SUTDAE_SAL):
+            ny_values = (2, 3, 4)
+        elif pat is PatternType.YONG_JA_SAL:
+            ny_values = (2, 3, 4)
+        else:
+            ny_values = (4, 6, 8)
 
     all_cands: list[ParetoCandidate] = []
     for nx in nx_values:

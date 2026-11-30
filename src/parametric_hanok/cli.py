@@ -12,7 +12,6 @@ from pathlib import Path
 import sys
 from typing import Optional, Sequence
 
-from parametric_hanok.exporter import export_dxf, export_svg
 from parametric_hanok.lattice_symmetry import (
     WALLPAPER_SIX_CORE,
     PatternType,
@@ -105,6 +104,8 @@ def run_benchmark(
 
     # 4. Optional CAD Batch Export for all 6 core wallpaper groups
     if export_dir is not None:
+        from parametric_hanok.exporter import export_dxf, export_svg
+
         export_dir.mkdir(parents=True, exist_ok=True)
         lines.append(f"## 4. Exported CAD Artifacts (`{export_dir}`)")
         lines.append("")

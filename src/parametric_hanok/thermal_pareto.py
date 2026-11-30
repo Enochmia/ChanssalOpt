@@ -247,7 +247,12 @@ def compute_infiltration_comparison(
         ach_natural = ach50 / KIEAE_ACH50_DIVISOR
         q_inf = AIR_HEAT_CAPACITY_WH_M3K * room_vol * ach_natural * delta_t
         q_tot = q_cond + q_inf
-        ratio = q_inf / q_cond if q_cond > 0.0 else float("inf")
+        if q_cond > 0.0:
+            ratio = q_inf / q_cond
+        elif q_inf == 0.0:
+            ratio = 0.0
+        else:
+            ratio = float("inf")
         rows.append(
             {
                 "ach50_h_inv": float(ach50),
@@ -470,6 +475,11 @@ def solve_mixed_integer_de(
         ny=best_ny,
         bar_w=best_w,
     )
+    if not geom.is_connected or geom.A_g <= 0.0:
+        raise RuntimeError(
+            f"No feasible connected lattice design found for {pat.value} within bounds "
+            f"nx={nx_bounds}, ny={ny_bounds}, bar_w={bar_w_bounds}"
+        )
     m = calculate_iso10077_uw(geom, p, shading=shading)
     return ParetoCandidate(
         pattern=pat,
@@ -516,6 +526,14 @@ def compare_patterns_at_matched_wood_ratio(
             )
             return g.wood_ratio - target_wood_ratio
 
+        r_lo = _residual(bar_w_bracket[0])
+        r_hi = _residual(bar_w_bracket[1])
+        if r_lo * r_hi > 0.0:
+            raise ValueError(
+                f"Target wood ratio {target_wood_ratio:.3f} is outside achievable range "
+                f"[{r_lo + target_wood_ratio:.3f}, {r_hi + target_wood_ratio:.3f}] "
+                f"for pattern {pat.value} ({nx}x{ny}) over bar_w_bracket={bar_w_bracket}"
+            )
         w_sol = float(brentq(_residual, bar_w_bracket[0], bar_w_bracket[1], xtol=1e-5))
         geom = build_lattice_geometry(
             pattern=pat,

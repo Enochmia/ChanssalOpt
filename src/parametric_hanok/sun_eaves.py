@@ -132,6 +132,14 @@ class EavesBounds:
     projection: tuple[float, float] = (0.30, 2.50)
     clearance: tuple[float, float] = (0.10, 0.80)
 
+    def __post_init__(self) -> None:
+        p_lo, p_hi = self.projection
+        c_lo, c_hi = self.clearance
+        if p_lo < 0.0 or p_lo > p_hi:
+            raise ValueError(f"Invalid projection bounds: {self.projection}")
+        if c_lo < 0.0 or c_lo > c_hi:
+            raise ValueError(f"Invalid clearance bounds: {self.clearance}")
+
 
 @dataclass(frozen=True)
 class AnnualSolarResult:
@@ -230,7 +238,11 @@ def get_annual_solar_table(
         latitude=lat, longitude=lon, tz=tz_obj, altitude=altitude_m
     )
     solpos = loc.get_solarposition(times)
-    clearsky = loc.get_clearsky(times, model="ineichen")
+    try:
+        clearsky = loc.get_clearsky(times, model="ineichen")
+    except ImportError:
+        # Fallback when optional PyTables backend is absent in older pvlib
+        clearsky = loc.get_clearsky(times, model="ineichen", linke_turbidity=3.0)
 
     poa = pvlib.irradiance.get_total_irradiance(
         surface_tilt=90.0,
@@ -244,6 +256,9 @@ def get_annual_solar_table(
 
     rel_az = ((solpos["azimuth"].to_numpy() - wall_azimuth + 180.0) % 360.0) - 180.0
 
+    def _clean_irr(arr) -> np.ndarray:
+        return np.maximum(np.nan_to_num(np.asarray(arr, dtype=float), nan=0.0, posinf=0.0, neginf=0.0), 0.0)
+
     df = pd.DataFrame(
         {
             "month": times.month,
@@ -253,12 +268,12 @@ def get_annual_solar_table(
             "zenith_deg": solpos["apparent_zenith"].to_numpy(),
             "azimuth_deg": solpos["azimuth"].to_numpy(),
             "rel_azimuth_deg": rel_az,
-            "dni": clearsky["dni"].to_numpy(),
-            "ghi": clearsky["ghi"].to_numpy(),
-            "dhi": clearsky["dhi"].to_numpy(),
-            "poa_direct": np.maximum(poa["poa_direct"].to_numpy(), 0.0),
-            "poa_diffuse": np.maximum(poa["poa_diffuse"].to_numpy(), 0.0),
-            "poa_global": np.maximum(poa["poa_global"].to_numpy(), 0.0),
+            "dni": _clean_irr(clearsky["dni"].to_numpy()),
+            "ghi": _clean_irr(clearsky["ghi"].to_numpy()),
+            "dhi": _clean_irr(clearsky["dhi"].to_numpy()),
+            "poa_direct": _clean_irr(poa["poa_direct"].to_numpy()),
+            "poa_diffuse": _clean_irr(poa["poa_diffuse"].to_numpy()),
+            "poa_global": _clean_irr(poa["poa_global"].to_numpy()),
         },
         index=times,
     )
@@ -275,6 +290,8 @@ def compute_vsa_deg(altitude_deg: float, rel_azimuth_deg: float) -> Optional[flo
         return None
     if abs(rel_azimuth_deg) >= 90.0 - _AZIMUTH_SINGULARITY_EPS_DEG:
         return None
+    if altitude_deg >= 90.0 - _AZIMUTH_SINGULARITY_EPS_DEG:
+        return 90.0
 
     alpha_rad = math.radians(altitude_deg)
     gamma_rad = math.radians(rel_azimuth_deg)
@@ -297,6 +314,8 @@ def compute_2d_vsa_shading_fraction(
         return 1.0
     if eaves.projection <= 0.0:
         return 0.0
+    if altitude_deg >= 90.0 - _AZIMUTH_SINGULARITY_EPS_DEG:
+        return 1.0
 
     alpha_rad = math.radians(altitude_deg)
     gamma_rad = math.radians(rel_azimuth_deg)
@@ -326,13 +345,16 @@ def compute_3d_shading_fraction(
     aperture rectangle ``[0, width] x [y_sill, y_head]`` via Shapely.
 
     Guards against division-by-zero singularities at ``|rel_azimuth_deg| == 90``
-    and returns ``1.0`` (no direct sunlight entering) when the sun is below the
-    horizon or behind the facade.
+    and zenith ``altitude_deg == 90``, returning ``1.0`` (no direct sunlight
+    entering) when the sun is below the horizon, directly overhead, or behind
+    the facade.
     """
     if altitude_deg <= 0.0 or abs(rel_azimuth_deg) >= 90.0 - _AZIMUTH_SINGULARITY_EPS_DEG:
         return 1.0
     if eaves.projection <= 0.0:
         return 0.0
+    if altitude_deg >= 90.0 - _AZIMUTH_SINGULARITY_EPS_DEG:
+        return 1.0
 
     alpha_rad = math.radians(altitude_deg)
     gamma_rad = math.radians(rel_azimuth_deg)
@@ -368,21 +390,30 @@ def solstice_closed_form_eaves(
 ) -> EavesGeom:
     """Compute the naive 2-day solstice-noon closed-form eaves baseline.
 
-    Uses Cooper (1969) solstice declinations (+23.45 deg summer, -23.45 deg
-    winter) at solar noon. If ``fixed_clearance`` is given, solves for the
-    minimum projection ``L_e`` that achieves 100% shading at summer solstice
-    noon. If ``fixed_clearance`` is ``None``, solves the 2-equation closed-form
-    system for both ``L_e`` and ``y_e`` (100% shaded at summer noon, 100%
-    exposed at winter noon).
+    Uses Cooper (1969) solstice declinations (automatically inverting summer
+    and winter declination signs in the Southern Hemisphere ``lat < 0``).
+    If ``fixed_clearance`` is given, solves for the minimum projection ``L_e``
+    that achieves 100% shading at summer solstice noon. If ``fixed_clearance``
+    is ``None``, solves the 2-equation closed-form system for both ``L_e`` and
+    ``y_e`` (100% shaded at summer noon, 100% exposed at winter noon).
     """
-    decl_summer = 23.45
-    decl_winter = -23.45
+    decl_summer = 23.45 if lat >= 0.0 else -23.45
+    decl_winter = -decl_summer
     alpha_summer = 90.0 - abs(lat - decl_summer)
     alpha_winter = 90.0 - abs(lat - decl_winter)
 
     if alpha_summer <= 0.0 or alpha_winter <= 0.0:
         raise ValueError(
             f"Solstice noon altitude non-positive at latitude {lat} deg"
+        )
+
+    # Guard overhead summer zenith (|lat| == 23.45 deg -> alpha_summer == 90 deg)
+    if alpha_summer >= 90.0 - _AZIMUTH_SINGULARITY_EPS_DEG:
+        return EavesGeom(
+            projection=0.0,
+            clearance=fixed_clearance if fixed_clearance is not None else 0.3,
+            side_left=side_left,
+            side_right=side_right,
         )
 
     tan_s = math.tan(math.radians(alpha_summer))
@@ -530,9 +561,43 @@ def optimize_eaves(
     x1 = window.width + side_right
 
     # Precompute trig terms for active sunlit timestamps
-    valid_mask = (active_alts > 0.0) & (
-        np.abs(active_rel_azs) < 90.0 - _AZIMUTH_SINGULARITY_EPS_DEG
-    ) & (active_poa > 0.0)
+    valid_mask = (
+        (active_alts > 0.0)
+        & (active_alts < 90.0 - _AZIMUTH_SINGULARITY_EPS_DEG)
+        & (np.abs(active_rel_azs) < 90.0 - _AZIMUTH_SINGULARITY_EPS_DEG)
+        & (active_poa > 0.0)
+    )
+
+    try:
+        baseline_eaves = solstice_closed_form_eaves(
+            lat=lat_for_baseline,
+            window=window,
+            fixed_clearance=0.3,
+            side_left=side_left,
+            side_right=side_right,
+        )
+    except ValueError:
+        baseline_eaves = EavesGeom(
+            projection=eb.projection[0],
+            clearance=min(max(0.3, eb.clearance[0]), eb.clearance[1]),
+            side_left=side_left,
+            side_right=side_right,
+        )
+    baseline_eval = evaluate_annual_solar_load(
+        baseline_eaves, window, solar_df, w_cool=w_cool, w_heat=w_heat
+    )
+
+    if not np.any(valid_mask):
+        return EavesOptResult(
+            optimal_eaves=baseline_eaves,
+            evaluation=baseline_eval,
+            solstice_baseline_eaves=baseline_eaves,
+            solstice_baseline_eval=baseline_eval,
+            success=False,
+            message="No sunlit direct-beam hours on facade; optimization skipped.",
+            nfev=0,
+        )
+
     v_tan_vsa = np.tan(np.radians(active_alts[valid_mask])) / np.cos(
         np.radians(active_rel_azs[valid_mask])
     )
@@ -589,17 +654,6 @@ def optimize_eaves(
     )
     opt_eval = evaluate_annual_solar_load(
         opt_eaves, window, solar_df, w_cool=w_cool, w_heat=w_heat
-    )
-
-    baseline_eaves = solstice_closed_form_eaves(
-        lat=lat_for_baseline,
-        window=window,
-        fixed_clearance=0.3,
-        side_left=side_left,
-        side_right=side_right,
-    )
-    baseline_eval = evaluate_annual_solar_load(
-        baseline_eaves, window, solar_df, w_cool=w_cool, w_heat=w_heat
     )
 
     return EavesOptResult(

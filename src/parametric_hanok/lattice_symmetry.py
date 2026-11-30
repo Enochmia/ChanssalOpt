@@ -35,10 +35,10 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from enum import Enum
 import math
-from typing import Iterable, Sequence
+from typing import Sequence
 
 import numpy as np
-from shapely.geometry import LineString, MultiLineString, Polygon, box
+from shapely.geometry import LineString, MultiLineString, Point, Polygon, box
 from shapely.ops import unary_union
 
 
@@ -410,29 +410,14 @@ def _extract_linestrings(geom) -> list[LineString]:
     return []
 
 
-def generate_lattice_centerlines(
+def _generate_clipped_centerlines_raw(
     pattern: PatternType | str,
     inner_box: tuple[float, float],
     nx: int,
     ny: int,
     origin: tuple[float, float] = (0.0, 0.0),
-    tol_mm: float = 1e-4,
 ) -> list[LineString]:
-    """Generate tiled, clipped, and deduplicated lattice centerlines in meters.
-
-    Parameters
-    ----------
-    pattern:
-        ``PatternType`` enum or its string value (e.g. ``"pmm"``, ``"p6m"``).
-    inner_box:
-        ``(inner_w, inner_h)`` interior window opening dimensions in meters.
-    nx, ny:
-        Positive integer cell divisions along x and y.
-    origin:
-        Bottom-left ``(x0, y0)`` origin of the interior opening in meters.
-    tol_mm:
-        Endpoint quantization tolerance in millimeters for edge deduplication.
-    """
+    """Generate tiled and clipped (pre-deduplication) lattice centerlines in meters."""
     pat = PatternType(pattern) if isinstance(pattern, str) else pattern
     inner_w, inner_h = float(inner_box[0]), float(inner_box[1])
     if inner_w <= 0.0 or inner_h <= 0.0:
@@ -492,7 +477,35 @@ def generate_lattice_centerlines(
     for line in raw_lines:
         inter = line.intersection(clip_rect)
         clipped.extend(_extract_linestrings(inter))
+    return clipped
 
+
+def generate_lattice_centerlines(
+    pattern: PatternType | str,
+    inner_box: tuple[float, float],
+    nx: int,
+    ny: int,
+    origin: tuple[float, float] = (0.0, 0.0),
+    tol_mm: float = 1e-4,
+) -> list[LineString]:
+    """Generate tiled, clipped, and deduplicated lattice centerlines in meters.
+
+    Parameters
+    ----------
+    pattern:
+        ``PatternType`` enum or its string value (e.g. ``"pmm"``, ``"p6m"``).
+    inner_box:
+        ``(inner_w, inner_h)`` interior window opening dimensions in meters.
+    nx, ny:
+        Positive integer cell divisions along x and y.
+    origin:
+        Bottom-left ``(x0, y0)`` origin of the interior opening in meters.
+    tol_mm:
+        Endpoint quantization tolerance in millimeters for edge deduplication.
+    """
+    clipped = _generate_clipped_centerlines_raw(
+        pattern=pattern, inner_box=inner_box, nx=nx, ny=ny, origin=origin
+    )
     return deduplicate_edges(clipped, tol_mm=tol_mm)
 
 
@@ -539,7 +552,7 @@ def verify_centerline_connectivity(
             cur = queue.popleft()
             if not comp_touches_frame:
                 pt_x, pt_y = node_coords[cur]
-                if boundary.distance(LineString([(pt_x, pt_y), (pt_x, pt_y)])) <= tol_m * 10.0:
+                if boundary.distance(Point(pt_x, pt_y)) <= tol_m * 10.0:
                     comp_touches_frame = True
             for nxt in adj[cur]:
                 if nxt not in visited:
@@ -608,20 +621,16 @@ def build_lattice_geometry(
     inner_w = window_w - 2.0 * frame_w
     inner_h = window_h - 2.0 * frame_w
 
-    # Generate raw vs deduplicated count for diagnostics
-    unit_segs = _generate_unit_cell_segments(pat)
-    centerlines = generate_lattice_centerlines(
+    # Generate clipped centerlines and compute exact duplicate count
+    raw_clipped = _generate_clipped_centerlines_raw(
         pattern=pat,
         inner_box=(inner_w, inner_h),
         nx=nx,
         ny=ny,
         origin=(frame_w, frame_w),
-        tol_mm=tol_mm,
     )
-
-    # Estimate raw pre-dedup segments for reporting
-    est_raw_count = max(len(centerlines), len(unit_segs) * nx * ny)
-    dup_removed = max(0, est_raw_count - len(centerlines))
+    centerlines = deduplicate_edges(raw_clipped, tol_mm=tol_mm)
+    dup_removed = max(0, len(raw_clipped) - len(centerlines))
 
     line_connected, floating_count = verify_centerline_connectivity(
         centerlines, inner_rect

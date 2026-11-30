@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import math
 
-import pytest
-
-from parametric_hanok.lattice_symmetry import PatternType, build_lattice_geometry
+from parametric_hanok.lattice_symmetry import PatternType
 from parametric_hanok.sun_eaves import (
     EavesGeom,
     WindowGeom,
@@ -16,7 +14,6 @@ from parametric_hanok.sun_eaves import (
 from parametric_hanok.thermal_pareto import (
     GlazingPresetKey,
     ParetoCandidate,
-    calculate_iso10077_uw,
     compare_patterns_at_matched_wood_ratio,
     compute_infiltration_comparison,
     compute_pattern_pareto_front,
@@ -141,3 +138,11 @@ def test_mixed_integer_differential_evolution_returns_valid_design() -> None:
     assert 0.012 <= best.bar_w <= 0.030
     assert best.u_w > 0.0
     assert best.effective_vlt > 0.0
+
+
+def test_infiltration_zero_delta_t_returns_zero_ratio() -> None:
+    df = compute_infiltration_comparison(
+        uw=2.5, window_area=1.5, room_vol=31.1, delta_t=0.0, ach50_values=(1.0, 10.0)
+    )
+    assert (df["infiltration_to_conduction_ratio"] == 0.0).all()
+    assert (df["infiltration_share_pct"] == 0.0).all()

@@ -24,5 +24,6 @@ External dependencies are used under permissive or weak-copyleft licenses withou
 | :--- | :--- | :--- |
 | `pvlib`, `Shapely`, `NumPy`, `SciPy` | **BSD-3-Clause** | Upstream copyright notices and disclaimers apply. Per the BSD-3-Clause non-endorsement clause, upstream project/contributor names are not used to endorse derived products without prior written permission. |
 | `GEOS` *(via `Shapely` wheels)* | **LGPL-2.1** | `Shapely` dynamically links against **GEOS** (LGPL-2.1). If redistributing compiled/bundled binaries, retain GEOS LGPL-2.1 notices and relinking compatibility. |
-| `Streamlit` | **Apache-2.0** | Upstream copyright and `NOTICE` file attributions apply upon redistribution. |
-| `drawsvg`, `ezdxf`, `Plotly`, `pytest`, `trimesh` | **MIT** | Upstream MIT copyright and permission notices apply. |
+| `Streamlit`, `manifold3d` *(optional)* | **Apache-2.0** | Upstream copyright and `NOTICE` file attributions apply upon redistribution (no copyleft propagation). |
+| `mapbox-earcut` *(optional)* | **ISC** | Permissive ISC License (MIT-compatible); upstream copyright and permission notices apply. |
+| `drawsvg`, `ezdxf`, `Plotly`, `pytest`, `trimesh` *(optional)* | **MIT** | Upstream MIT copyright and permission notices apply. |

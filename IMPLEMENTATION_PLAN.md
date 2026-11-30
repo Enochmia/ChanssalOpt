@@ -82,13 +82,17 @@ To ensure clean MIT distribution and avoid copyleft license contamination or aba
 | **Visualization** | `Plotly` | `>=7.2.0` | MIT | Interactive 2D/3D ray-shading cross-sections, annual solar charts, Pareto front plots |
 | **Web Dashboard** | `Streamlit` | `>=1.67.0` | Apache-2.0 | Thin reactive dashboard with `@st.cache_data`, `@st.fragment`, and `st.form` |
 | **Testing** | `pytest` | `>=8.0` | MIT | Automated physics, geometry, topology, and CAD round-trip verification |
-| **Optional (Phase 2)** | `trimesh` | `>=4.0.0` | MIT | Optional 3D framing/lattice `.obj`/`.stl` mesh export after Dec 1 MVP freeze *(deferred from core MVP)* |
+| **Optional (`print3d`)** | `trimesh` | `>=4.0.0` | MIT | 3D mesh extrusion, bounding-box bed alignment, and binary `.stl`/`.obj` export *(Phase 2 modular 3D printing)* |
+| **Optional (`print3d`)** | `mapbox-earcut` | `>=1.0.1` | ISC *(MIT-compatible)* | Permissive 2D polygon-with-holes triangulation backend for `trimesh.creation.extrude_polygon(..., engine="earcut")` |
+| **Optional (`print3d`)** | `manifold3d` | `>=2.5.0` | Apache-2.0 | Guaranteed watertight manifold 3D boolean union for 2-layer half-lap joinery (`trimesh.boolean.union(..., engine="manifold")`) |
 
 **Explicitly Excluded Libraries:**
 - `pysolar` (GPL-3.0 — license contamination risk)
 - `ladybug-core` / `ladybug-geometry` / `honeybee` (AGPL-3.0 / GPL-3.0 — network copyleft propagation)
 - `phyver/create_symmetry` (GPL-3.0 — raster-only; never referenced or copied)
 - `svgwrite` (PyPI status `7 - Inactive` since 2022-07; replaced by `drawsvg`)
+- `triangle` (Shewchuk's Triangle — **Non-Commercial / Restrictive license**; strictly excluded from `trimesh` triangulation backends in favor of `mapbox-earcut`)
+- `pymeshlab` / `CGAL` / `bpy` (GPL-3.0 — copyleft infection; excluded in favor of `trimesh` + `manifold3d`)
 
 ---
 
@@ -193,6 +197,100 @@ Translates verified Shapely geometries into fabrication-ready CAD files without 
   4. **Infiltration (`ACH50`) Sensitivity Chart:** Side-by-side bar comparison of conductive window heat loss vs. airtightness leakage loss.
 - **Reproducibility & Cloud Sleep Mitigation:** Because Streamlit Community Cloud free apps sleep after 12 hours of inactivity, primary grading reproducibility is guaranteed via local one-command execution (`streamlit run app.py`, `python -m parametric_hanok benchmark`, `pytest`) plus quantitative benchmark tables and demo GIFs embedded in `README.md`.
 
+### 3.6 `src/parametric_hanok/joinery_3d.py` (Modular 3D-Printable Traditional Joinery STL Engine — Phase 2)
+
+Enables users without woodworking or laser/CNC facilities to fabricate Hanok lattices on consumer desktop FDM 3D printers (including small-bed printers such as 180 × 180 mm) and assemble them **without adhesives** using traditional Korean wooden joinery (*Jumeokjang* dovetail + *Banteok* half-lap).
+
+#### 3.6.1 Architectural Isolation & Zero-Regression Guarantee
+
+- **Purely Additive Module:** Consumes `LatticeGeometryResult` from `lattice_symmetry.py` strictly as read-only input. Zero changes are required to `sun_eaves.py`, `lattice_symmetry.py`, `thermal_pareto.py`, or `exporter.py`.
+- **Optional Dependency Extra (`print3d`):** Declared in `pyproject.toml` under `[project.optional-dependencies] print3d = ["trimesh>=4.0.0", "mapbox-earcut>=1.0.1", "manifold3d>=2.5.0"]`.
+- **Graceful Degradation:** `app.py` and `cli.py` lazily import `joinery_3d` inside `try/except ImportError` so core MVP tests and 2D SVG/DXF workflows run cleanly even when `print3d` extras are not installed.
+
+#### 3.6.2 Data Structures & Parameter Specifications (All Dimensions in Millimeters)
+
+| Dataclass | Field | Type | Default | Constraint / Physical Meaning |
+| :--- | :--- | :--- | :--- | :--- |
+| `PrinterSpec` | `bed_x_mm` | `float` | `180.0` | Printable bed width $B_x > 0$ (e.g. Bambu A1 Mini = 180, Prusa/Ender = 220–250 mm) |
+| | `bed_y_mm` | `float` | `180.0` | Printable bed depth $B_y > 0$ |
+| | `bed_z_mm` | `float` | `180.0` | Printable bed height $B_z > 0$ |
+| | `bed_margin_mm` | `float` | `5.0` | Per-side skirt/brim clearance margin $m_{\text{bed}} \ge 0$ |
+| | `nozzle_mm` | `float` | `0.4` | FDM nozzle diameter (used to validate minimum wall thickness $\ge 3 \times \text{nozzle}$) |
+| `JoineryMode` | *(Enum)* | `str` | `"sliding_dovetail"` | `"sliding_dovetail"` (full-height zero-overhang *Jumeokjang*, slides along Z) or `"halflap_dovetail"` (2-layer *Banteok* + *Jumeokjang* Z-locking shoulder) |
+| `JoinerySpec` | `mode` | `JoineryMode` | `SLIDING_DOVETAIL` | Traditional joinery lock type |
+| | `depth_mm` | `float` | `16.0` | Total Z-extrusion thickness $D$ of the printed lattice ($D \ge 6.0$ mm, $D \le B_z$) |
+| | `rib_width_mm` | `float` | `10.0` | Total connecting sub-frame rib width $w_{\text{rib}}$ across each internal seam ($w_{\text{rib}}/2$ per mating tile; $\ge 2 \cdot d_{\text{tenon}}$ or $\ge 8$ mm) |
+| | `clearance_mm` | `float` | `0.22` | FDM fit clearance $c \in [0.05, 0.60]$ mm added to female mortise walls (0.15 = tight press-fit, 0.22 = standard PLA slip-fit, 0.30 = loose) |
+| | `dovetail_depth_mm` | `float` | `6.0` | Tenon protrusion depth $d \in [3.0, 15.0]$ mm |
+| | `dovetail_neck_mm` | `float` | `5.0` | Narrow neck width $n$ at seam root ($n \ge 3.0$ mm) |
+| | `dovetail_head_mm` | `float` | `8.5` | Flared head width $h > n + 1.5$ mm (wedge angle $\approx 15^\circ\text{–}20^\circ$ prevents X/Y pull-out) |
+| | `joint_spacing_mm` | `float` | `55.0` | Target center-to-center spacing $s_{\text{joint}}$ along each seam |
+| | `scale_factor` | `float` | `1.0` | Model scale multiplier (e.g. `1.0` = 1:1 full scale, `0.25` = 1:4 architectural study model) |
+| `ModuleTileSpec` | `row`, `col`, `tile_id` | `int`, `int`, `str` | — | 0-indexed grid coordinates and human-readable ID (e.g. `"R0_C1"`) |
+| | `x_min_mm`, `x_max_mm`, `y_min_mm`, `y_max_mm` | `float` | — | Tile body bounding rectangle in scaled window mm coordinates |
+| | `seams` | `dict[str, str]` | — | Map of `{"east", "west", "north", "south"}` to `"none" | "male" | "female"` |
+| `JoineryModuleMesh` | `spec`, `mesh`, `stl_bytes`, `bbox_mm`, `is_watertight`, `volume_mm3`, `fits_bed` | — | — | Bed-aligned (`min=(0,0,0)`) `trimesh.Trimesh`, binary STL payload, and verification flags |
+| `ModularPrintPackage` | `tiles`, `rows`, `cols`, `printer`, `joinery`, `manifest`, `zip_bytes` | — | — | Complete set of tiles, JSON assembly manifest, and downloadable `.zip` archive |
+
+#### 3.6.3 4-Stage Modular Joinery & Watertight STL Pipeline
+
+1. **Stage 1 — Bed-Aware Modular Tiling (`compute_tile_grid`):**
+   - Compute scaled window dimensions: $W_{\text{mm}} = \text{geom.window\_w} \times 1000 \times \text{scale\_factor}$, $H_{\text{mm}} = \text{geom.window\_h} \times 1000 \times \text{scale\_factor}$.
+   - Reserve bed margin on both sides plus outward male dovetail protrusion $d$:
+     $$S_{\max,x} = B_x - 2 m_{\text{bed}} - d, \qquad S_{\max,y} = B_y - 2 m_{\text{bed}} - d$$
+   - Validate $S_{\max,x} > 2 w_{\text{rib}}$, $S_{\max,y} > 2 w_{\text{rib}}$, and $D \le B_z - m_{\text{bed}}$; raise descriptive `ValueError` otherwise.
+   - Grid division counts: $C = \max(1, \lceil W_{\text{mm}} / S_{\max,x} \rceil)$, $R = \max(1, \lceil H_{\text{mm}} / S_{\max,y} \rceil)$.
+   - Uniform tile body spans: $\Delta x = W_{\text{mm}} / C$, $\Delta y = H_{\text{mm}} / R$. Every tile $(r, c)$ occupies $[c \Delta x, (c+1)\Delta x] \times [r \Delta y, (r+1)\Delta y]$.
+   - **Deterministic Seam Parity Rule (Zero Mismatched Mates):**
+     - East seam ($c < C - 1$): `"male"` on $(r, c)$, `"female"` on $(r, c + 1)$ West seam.
+     - North seam ($r < R - 1$): `"male"` on $(r, c)$, `"female"` on $(r + 1, c)$ South seam.
+     - Perimeter seams ($c = 0$ West, $c = C-1$ East, $r = 0$ South, $r = R-1$ North): `"none"`.
+
+2. **Stage 2 — Universal Connecting Sub-Frame Rib (All 6 Wallpaper Groups):**
+   - Scale `geom.wood_polygon` from meters to millimeters ($\times 1000 \cdot \text{scale\_factor}$) via `shapely.affinity.scale`.
+   - Clip to tile body rectangle $T_{r,c} = \text{box}(x_0, y_0, x_1, y_1)$.
+   - For every interior seam (`east`, `west`, `north`, `south` where role $\neq$ `"none"`), boolean-union an interior rib strip of width $w_{\text{rib}} / 2$ along that edge (with minimum wall thickness $\ge d + c + 3 \cdot \text{nozzle\_mm}$ on female seams so the mortise never breaks through the rib back-wall).
+   - *Why this works for all 6 groups:* Diagonal (`45° Bit-sal`) and hexagonal (`Gwigap-sal p6m`) bars terminate cleanly into the solid seam rib rather than creating fragile, unprintable razor-thin slivers.
+
+3. **Stage 3 — Traditional Korean Dovetail (*Jumeokjang*) & Half-Lap (*Banteok*) 2D Polygon Synthesis:**
+   - Along an interior seam of length $L$, compute joint count $k = \max(1, \lfloor (L - 2 w_{\text{rib}}) / s_{\text{joint}} \rfloor)$ and distribute joint centers uniformly inside $[w_{\text{rib}}, L - w_{\text{rib}}]$ so joints never collide with tile corners.
+   - Define local seam coordinates $(u, v)$ where $u$ runs along the seam and $v$ points outward from the tile:
+     - **Male Dovetail Tenon (수장부, unioned onto male tile):**
+       $$\text{Tenon}(u_i) = \text{Polygon}\!\left[\left(u_i - \tfrac{n}{2}, 0\right),\; \left(u_i - \tfrac{h}{2}, d\right),\; \left(u_i + \tfrac{h}{2}, d\right),\; \left(u_i + \tfrac{n}{2}, 0\right)\right]$$
+       *(Overlap root by $-0.1$ mm into the tile body before `unary_union` to avoid collinear floating-point slivers.)*
+     - **Female Dovetail Mortise (암장부, differenced from female tile):**
+       Expanded outward by FDM clearance $c$ on all three mating faces:
+       $$\text{Mortise}(u_i) = \text{Polygon}\!\left[\left(u_i - \tfrac{n}{2} - c, +0.1\right),\; \left(u_i - \tfrac{h}{2} - c, -(d + c)\right),\; \left(u_i + \tfrac{h}{2} + c, -(d + c)\right),\; \left(u_i + \tfrac{n}{2} + c, +0.1\right)\right]$$
+   - **Two Joinery Modes:**
+     - `JoineryMode.SLIDING_DOVETAIL` *(Default — 100% Zero-Overhang Support-Free FDM):* Single full-height 2D polygon $P_{\text{tile}}$ extruded over $z \in [0, D]$. Tenons lock X/Y tension via the dovetail wedge and slide vertically along Z with calibrated friction fit (`clearance_mm`).
+     - `JoineryMode.HALFLAP_DOVETAIL` *(Traditional *Banteok + Jumeokjang* Z-Axis Lock):* Splits into two Z-layers:
+       - Bottom layer $z \in [0, D/2]$: $P_{\text{bot}}$ includes Male tenons and Female mortises.
+       - Top layer $z \in [D/2, D]$: $P_{\text{top}}$ has a half-lap interlocking step (Male seam recessed inward by $0.5 \cdot d$, Female seam protruding by $0.5 \cdot d - c$ as a top lip capping the tenon, with $c_z = 0.20$ mm Z-clearance), locking the assembly against both X/Y pull-out and Z-axis vertical slip.
+
+4. **Stage 4 — Watertight 3D Extrusion, Bed Alignment & ZIP Packaging:**
+   - Extrude each valid 2D Shapely polygon via `trimesh.creation.extrude_polygon(poly, height, engine="earcut")` (`mapbox-earcut`, ISC).
+   - For `HALFLAP_DOVETAIL`, translate the top-layer mesh by $+D/2$ along Z (with $0.01$ mm overlap) and fuse with the bottom-layer mesh via `trimesh.boolean.union([bot_mesh, top_mesh], engine="manifold")` (`manifold3d`, Apache-2.0) to eliminate internal coplanar faces and guarantee `mesh.is_watertight == True`.
+   - Normalize each tile onto the print bed origin: translate by `(-min_x, -min_y, -min_z)` so its bounding box satisfies `0 <= x <= B_x`, `0 <= y <= B_y`, `0 <= z <= B_z`.
+   - Serialize each tile to binary STL (`mesh.export(file_type="stl")`) and bundle all `tile_R{r}_C{c}.stl` files plus `assembly_manifest.json` (grid dimensions, tile list, seam map, joinery parameters, recommended PLA/PETG print settings) into an in-memory `.zip` archive.
+
+#### 3.6.4 Core Functions & Signatures
+
+- `compute_tile_grid(window_w_m: float, window_h_m: float, printer: PrinterSpec, joinery: JoinerySpec) -> tuple[list[ModuleTileSpec], int, int]`
+- `build_tile_2d_layers(wood_poly_mm: Polygon, tile: ModuleTileSpec, joinery: JoinerySpec) -> tuple[Polygon, Optional[Polygon]]`
+- `extrude_tile_mesh(tile: ModuleTileSpec, bot_poly: Polygon, top_poly: Optional[Polygon], printer: PrinterSpec, joinery: JoinerySpec) -> JoineryModuleMesh`
+- `build_modular_print_package(geom: LatticeGeometryResult, printer: PrinterSpec, joinery: JoinerySpec) -> ModularPrintPackage`
+- `export_modular_stl_zip(geom: LatticeGeometryResult, filepath: str | Path, printer: PrinterSpec, joinery: JoinerySpec) -> ModularPrintPackage`
+
+#### 3.6.5 UI / CLI Integration & Verification Gate
+
+- **Streamlit UI (`app.py`):** Add a collapsible **"3D Printing Modular Joinery Export (STL .zip)"** section inside View 2 with bed-size presets (`180×180 mm A1 Mini`, `220×220 mm Ender/Prusa`, `256×256 mm P1S/X1C`, `Custom`), joinery mode selector (`Sliding Dovetail` / `Half-Lap Dovetail`), FDM clearance slider (`0.10–0.40 mm`), scale factor, 2D tile-grid preview showing seam parity, and one-click `.zip` STL download.
+- **CLI (`cli.py`):** Add `python -m parametric_hanok print3d --pattern p6m --bed-x 180 --bed-y 180 --clearance 0.22 --out ./out_stl.zip` subcommand.
+- **Automated Verification Gate (`tests/test_joinery_3d.py`):**
+  1. **Bed-Fit Guarantee:** For all 6 core patterns on a small 180 × 180 mm bed (1.0 × 1.5 m window at 1:2 scale = 500 × 750 mm), every generated tile satisfies `bbox_x <= bed_x_mm`, `bbox_y <= bed_y_mm`, `bbox_z <= bed_z_mm`, and `fits_bed == True`.
+  2. **Watertight Manifold Guarantee:** Every tile mesh in both `SLIDING_DOVETAIL` and `HALFLAP_DOVETAIL` modes satisfies `mesh.is_watertight == True`, `mesh.volume > 0`, and parses back cleanly via `trimesh.load`.
+  3. **Zero-Interference Tolerance Check:** Mating Male tenon and Female mortise 2D polygons have `intersection.area == 0.0` (exact positive FDM clearance `clearance_mm > 0`), and when the clearance is shrunk to 0, the wedge head strictly exceeds the neck (`h > n`), confirming mechanical lock.
+  4. **ZIP & Manifest Integrity:** Exported `.zip` contains exactly `rows * cols` `.stl` files plus valid `assembly_manifest.json`.
+
 ---
 
 ## 4. Revised Daily Development Milestones (Nov 27 – Dec 6, 2026)
@@ -211,7 +309,7 @@ Phase 1: Core & MVP ──► Phase 2: Buffer ──► Phase 3: Audit
 | **11/29 (Sun)** | **Physics & CAD** | Implement `thermal_pareto.py` (EN ISO 10077-1 $l_g\psi$, 3 glazing presets, `ACH50` sensitivity, eaves-coupled hybrid Pareto) & `exporter.py` (`drawsvg` SVG + `ezdxf` DXF). | `thermal_pareto.py`, `exporter.py`, unit tests | Same 35% wood area across 4 patterns shows distinct $U_w$ via $l_g\psi$; DXF re-parses cleanly via `ezdxf.readfile`. |
 | **11/30 (Mon)** | **Thin UI & CLI** | Build `app.py` (`@st.cache_data`, `@st.fragment`, `st.form`) with 4 interactive Plotly/SVG views + `python -m parametric_hanok benchmark` CLI. | `app.py`, `cli.py`, integration tests | Slider response < 0.5 s; downloaded SVG & DXF open accurately in external viewers; 100% `pytest` pass. |
 | **12/01 (Tue)** | **MVP Freeze** | **Freeze 1st complete submission-ready MVP**; author `README.md` with demo GIF, quantitative tables, implementation scope boundary, licenses, and references. | Frozen MVP tag (`v1.0-mvp`), `README.md` | **Submission-Ready Gate:** Zero crash, zero missing citation/license, reproducible via local one-command run. |
-| **12/02–12/04 (Wed–Fri)** | **Buffer & Polish** | Add multi-latitude presets (Jeju 33.5°, Seoul 37.6°, Pyongyang 39.0°, Helsinki 60.2°), 3D *Anggok*/*Anheorigok* reference card, optional `trimesh` OBJ export, and typing/lint cleanup. | Extended comparison presets, polished code | All extended scenarios pass `pytest`; no regressions against `v1.0-mvp`. |
+| **12/02–12/04 (Wed–Fri)** | **Buffer & 3D Joinery** | Implement `joinery_3d.py` (bed-aware modular tiling, *Jumeokjang* dovetail + *Banteok* half-lap STL `.zip` export, `tests/test_joinery_3d.py`), integrate optional 3D print panel/CLI, and run typing/lint cleanup. | `joinery_3d.py`, `tests/test_joinery_3d.py`, polished UI/CLI | All 6 patterns fit 180×180 mm bed, `is_watertight == True`, zero regressions against `v1.0-mvp`. |
 | **12/05–12/06 (Sat–Sun)** | **Final Audit & Submit** | Extract final `.zip` into a **brand-new clean `venv`**, run `pip install`, `pytest`, `benchmark` CLI, and `streamlit run app.py`; verify license & citations before Dec 6 23:59 deadline. | Final archive & Defense Deck | Clean `venv` 100% pass; zero risk of non-execution (−10) or incomplete (−5) penalties. |
 
 ---
@@ -247,12 +345,13 @@ DIFFICULTY│                 [6-Group Affine + Shapely Boolean Union]
   - `src/parametric_hanok/lattice_symmetry.py`: 6 Korean wallpaper-group affine generators, endpoint-quantized edge deduplication, connectivity validator, and boolean-union metric extractor.
   - `src/parametric_hanok/thermal_pareto.py`: EN ISO 10077-1 $l_g \cdot \psi$ transmittance calculator, 3-preset thermal-inversion model, `ACH50` sensitivity engine, and hybrid discrete–continuous Pareto solver.
   - `src/parametric_hanok/exporter.py`: True-mm `drawsvg` serializer and multi-layer `ezdxf` generator.
-- **Delegated External Libraries:** Solar ephemeris & clear-sky irradiance (`pvlib`), 2D polygon boolean kernels (`Shapely`), numerical optimization primitives (`SciPy`), DXF/SVG serialization backends (`ezdxf`, `drawsvg`), visualization & UI (`Plotly`, `Streamlit`).
+  - `src/parametric_hanok/joinery_3d.py`: Bed-aware modular tiling, connecting sub-frame ribs, traditional Korean *Jumeokjang* dovetail / *Banteok* half-lap 2D–3D geometry, and watertight STL `.zip` packager.
+- **Delegated External Libraries:** Solar ephemeris & clear-sky irradiance (`pvlib`), 2D polygon boolean kernels (`Shapely`), numerical optimization primitives (`SciPy`), DXF/SVG serialization backends (`ezdxf`, `drawsvg`), 3D extrusion & manifold union (`trimesh`, `mapbox-earcut`, `manifold3d`), visualization & UI (`Plotly`, `Streamlit`).
 
 ### 5.4 Prior-Art Differentiation & Academic References
 
 - **Prior Open-Source Differentiation:**
-  - *Lattice Generators:* `evoluteur/kumiko-maker` (MIT) and `majjacz/kumiko-designer` (Unlicense) target Japanese Kumiko joinery/CNC without building-physics optimization; **ChanssalOpt** formalizes Korean *Changsal* wallpaper groups and couples exact perimeter $l_g$ to EN ISO 10077-1 thermal transmittance.
+  - *Lattice Generators:* `evoluteur/kumiko-maker` (MIT) and `majjacz/kumiko-designer` (Unlicense) target Japanese Kumiko joinery/CNC without building-physics optimization; **ChanssalOpt** formalizes Korean *Changsal* wallpaper groups, couples exact perimeter $l_g$ to EN ISO 10077-1 thermal transmittance, and adds bed-aware adhesive-free 3D-printable Korean joinery STL modularization.
   - *Solar / Hanok Tools:* `idfkit/idfkit-shoebox` (MIT) simulates generic rectangular boxes, and `midagedev/cheoma` focuses on procedural 3D village massing; **ChanssalOpt** unifies traditional Hanok eaves shading with window-lattice thermal/daylight Pareto optimization in a single Python workflow.
 - **Standards & Academic References:**
   1. **EN ISO 10077-1:** Thermal performance of windows, doors and shutters — Calculation of thermal transmittance ($U_w$, $l_g\psi$, $R_{si} = 0.13$, $R_{se} = 0.04\text{ m}^2\cdot\text{K/W}$).
@@ -270,14 +369,16 @@ DIFFICULTY│                 [6-Group Affine + Shapely Boolean Union]
 
 **ChanssalOpt** is distributed under the **MIT License** ([`LICENSE`](./LICENSE)).
 
-This project relies on external open-source packages installed via `pip` / `pyproject.toml` (not vendored in source). In accordance with **BSD-3-Clause**, **Apache-2.0**, and **LGPL-2.1** license terms:
+This project relies on external open-source packages installed via `pip` / `pyproject.toml` (not vendored in source). In accordance with **BSD-3-Clause**, **Apache-2.0**, **ISC**, and **LGPL-2.1** license terms:
 
 - **BSD-3-Clause Dependencies** (`pvlib`, `Shapely`, `NumPy`, `SciPy`):
   - Copyright notices, license conditions, and warranty disclaimers of each upstream project are preserved in their respective package distributions (`dist-info/METADATA` / `LICENSE`).
   - Per the BSD-3-Clause non-endorsement clause, the names of upstream copyright holders and contributors (`pvlib`, `Shapely`, `NumPy`, `SciPy`) are **not** used to endorse or promote products derived from this software without specific prior written permission.
 - **LGPL-2.1 Dynamic-Link Notice (`GEOS` via `Shapely`):**
   - While `Shapely` itself is licensed under BSD-3-Clause, its binary wheels dynamically link against **GEOS** (Geometry Engine - Open Source), which is licensed under **LGPL-2.1**. Users redistributing bundled executables must preserve GEOS LGPL-2.1 notices and allow relinking against modified GEOS shared libraries.
-- **Apache-2.0 Dependency (`Streamlit`):**
-  - Distributed under Apache License 2.0; upstream copyright and `NOTICE` attributions are retained in packaged distributions.
+- **Apache-2.0 Dependencies** (`Streamlit`, optional `manifold3d`):
+  - Distributed under Apache License 2.0; upstream copyright and `NOTICE` attributions are retained in packaged distributions. Fully compatible with MIT project licensing (no copyleft propagation).
+- **ISC Dependency** (optional `mapbox-earcut`):
+  - Distributed under the permissive ISC License (functionally equivalent to MIT/BSD-2-Clause); upstream copyright and permission notice preserved in package distributions.
 - **MIT Dependencies** (`drawsvg`, `ezdxf`, `Plotly`, `pytest`, optional `trimesh`):
   - Permissive MIT License; fully compatible with MIT distribution.

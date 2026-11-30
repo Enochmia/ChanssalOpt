@@ -460,6 +460,75 @@ def render_micro_lattice_and_pareto_panel(
             use_container_width=True,
         )
 
+    with st.expander("3D Printing Modular Joinery Export (STL .zip — Adhesive-Free Jumeokjang / Banteok)"):
+        try:
+            from parametric_hanok.joinery_3d import (
+                JoineryMode,
+                JoinerySpec,
+                PrinterSpec,
+                build_modular_print_package,
+            )
+
+            p_presets = {
+                "Small Bed (180 × 180 × 180 mm — A1 Mini)": (180.0, 180.0, 180.0),
+                "Standard Bed (220 × 220 × 250 mm — Ender/Prusa)": (220.0, 220.0, 250.0),
+                "Large Bed (256 × 256 × 256 mm — P1S/X1C)": (256.0, 256.0, 256.0),
+                "Custom": (180.0, 180.0, 180.0),
+            }
+            with st.form("print3d_form"):
+                pc1, pc2, pc3 = st.columns(3)
+                bed_choice = pc1.selectbox("3D Printer Bed Preset", list(p_presets.keys()), index=0)
+                bx_def, by_def, bz_def = p_presets[bed_choice]
+                if bed_choice == "Custom":
+                    bed_x = pc1.number_input("Bed X (mm)", min_value=80.0, max_value=600.0, value=bx_def, step=10.0)
+                    bed_y = pc1.number_input("Bed Y (mm)", min_value=80.0, max_value=600.0, value=by_def, step=10.0)
+                    bed_z = pc1.number_input("Bed Z (mm)", min_value=40.0, max_value=600.0, value=bz_def, step=10.0)
+                else:
+                    bed_x, bed_y, bed_z = bx_def, by_def, bz_def
+
+                j_mode = pc2.selectbox(
+                    "Traditional Joinery Mode",
+                    options=[JoineryMode.SLIDING_DOVETAIL, JoineryMode.HALFLAP_DOVETAIL],
+                    format_func=lambda m: (
+                        "Sliding Dovetail (주먹장 — 0° overhang)"
+                        if m is JoineryMode.SLIDING_DOVETAIL
+                        else "Half-Lap Dovetail (반턱 + 주먹장 Z-lock)"
+                    ),
+                )
+                scale_3d = pc2.slider("Print Scale Factor", min_value=0.15, max_value=1.0, value=0.25, step=0.05)
+                depth_mm = pc3.slider("Extrusion Depth (mm)", min_value=8.0, max_value=30.0, value=14.0, step=1.0)
+                clearance_mm = pc3.slider("FDM Fit Clearance (mm)", min_value=0.10, max_value=0.40, value=0.22, step=0.02)
+                gen_stl = st.form_submit_button("Generate Watertight Modular STL (.zip)")
+
+            if gen_stl:
+                pkg = build_modular_print_package(
+                    geom=geom,
+                    printer=PrinterSpec(bed_x_mm=bed_x, bed_y_mm=bed_y, bed_z_mm=bed_z),
+                    joinery=JoinerySpec(
+                        mode=j_mode,
+                        depth_mm=depth_mm,
+                        clearance_mm=clearance_mm,
+                        scale_factor=scale_3d,
+                    ),
+                )
+                st.success(
+                    f"Generated **{len(pkg.tiles)} modular STL tiles** ({pkg.rows}×{pkg.cols} grid) — "
+                    f"Watertight: **{all(t.is_watertight for t in pkg.tiles)}**, "
+                    f"All fit bed: **{all(t.fits_bed for t in pkg.tiles)}**"
+                )
+                st.download_button(
+                    label=f"Download {len(pkg.tiles)} Modular STL Tiles (.zip + manifest)",
+                    data=pkg.zip_bytes,
+                    file_name=f"chanssal_{selected_pattern.value}_{pkg.rows}x{pkg.cols}_{j_mode.value}.zip",
+                    mime="application/zip",
+                    use_container_width=True,
+                )
+        except ImportError:
+            st.info(
+                "3D printing STL export requires optional `[print3d]` packages "
+                "(`pip install -e '.[print3d]'`: `trimesh`, `mapbox-earcut`, `manifold3d`)."
+            )
+
     st.divider()
     st.subheader("3. Multi-Pattern Hybrid Discrete–Continuous Pareto Front")
     st.caption(

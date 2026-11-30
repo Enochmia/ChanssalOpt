@@ -650,11 +650,17 @@ def verify_centerline_connectivity(
     if not centerlines:
         return True, 0
 
+    # Node all T-junctions and X-crossings so intersecting centerlines share
+    # explicit graph vertices before running BFS connectivity.
+    noded_lines = _extract_linestrings(unary_union(list(centerlines)))
+    if not noded_lines:
+        return True, 0
+
     boundary = inner_rect.boundary
     adj: dict[tuple[int, int], set[tuple[int, int]]] = defaultdict(set)
     node_coords: dict[tuple[int, int], tuple[float, float]] = {}
 
-    for line in centerlines:
+    for line in noded_lines:
         coords = list(line.coords)
         for idx in range(len(coords) - 1):
             p0 = (float(coords[idx][0]), float(coords[idx][1]))

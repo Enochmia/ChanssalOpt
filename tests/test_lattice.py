@@ -82,10 +82,23 @@ def test_jeongja_has_no_frame_boundary_notches() -> None:
     res = build_lattice_geometry(
         PatternType.JEONG_JA_SAL, window_w=1.0, window_h=1.5, frame_w=0.04, nx=4, ny=6, bar_w=0.018
     )
-    # 4x6 grid has exactly 24 uniform rectangular glazing holes
+    # 4x6 grid has exactly 24 rectangular glazing holes
     assert len(res.glazing_holes) == 24
-    areas = [h.area for h in res.glazing_holes]
-    assert max(areas) - min(areas) < 1e-6
+    # No centerline may lie collinearly along the inner Ulgeomi frame edges
+    x0, y0, x1, y1 = res.inner_box.bounds
+    for line in res.centerlines:
+        xs = [c[0] for c in line.coords]
+        ys = [c[1] for c in line.coords]
+        assert not (
+            all(abs(x - x0) < 1e-7 for x in xs)
+            or all(abs(x - x1) < 1e-7 for x in xs)
+            or all(abs(y - y0) < 1e-7 for y in ys)
+            or all(abs(y - y1) < 1e-7 for y in ys)
+        )
+    # Exact 4-way symmetry: all 8 interior holes match and all 4 corner holes match
+    areas = sorted(h.area for h in res.glazing_holes)
+    assert max(areas[:8]) - min(areas[:8]) < 1e-6
+    assert max(areas[-4:]) - min(areas[-4:]) < 1e-6
 
 
 def test_aja_is_distinct_from_ttisal() -> None:

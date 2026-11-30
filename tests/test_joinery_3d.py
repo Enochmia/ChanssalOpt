@@ -1,0 +1,154 @@
+"""Unit tests for parametric_hanok.joinery_3d (Phase 2 3D-printable joinery gate)."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+import zipfile
+
+import pytest
+
+trimesh = pytest.importorskip("trimesh")
+pytest.importorskip("mapbox_earcut")
+pytest.importorskip("manifold3d")
+
+from parametric_hanok.joinery_3d import (
+    JoineryMode,
+    JoinerySpec,
+    PrinterSpec,
+    build_dovetail_mortise_polygon,
+    build_dovetail_tenon_polygon,
+    build_modular_print_package,
+    compute_tile_grid,
+    export_modular_stl_zip,
+)
+from parametric_hanok.lattice_symmetry import (
+    WALLPAPER_SIX_CORE,
+    PatternType,
+    build_lattice_geometry,
+)
+
+
+def test_tile_grid_respects_small_180mm_bed_and_seam_parity() -> None:
+    printer = PrinterSpec(bed_x_mm=180.0, bed_y_mm=180.0, bed_z_mm=180.0, bed_margin_mm=5.0)
+    joinery = JoinerySpec(scale_factor=0.5, dovetail_depth_mm=6.0)
+
+    # 1.0 x 1.5 m window at 1:2 scale = 500 x 750 mm -> must split into multiple tiles
+    tiles, rows, cols = compute_tile_grid(1.0, 1.5, printer, joinery)
+    assert cols >= 3
+    assert rows >= 5
+    assert len(tiles) == rows * cols
+
+    tile_map = {(t.row, t.col): t for t in tiles}
+    for (r, c), t in tile_map.items():
+        # Perimeter seams must be "none"
+        if c == 0:
+            assert t.seams["west"] == "none"
+        if c == cols - 1:
+            assert t.seams["east"] == "none"
+        if r == 0:
+            assert t.seams["south"] == "none"
+        if r == rows - 1:
+            assert t.seams["north"] == "none"
+        # Mating interior seams must have exact male <-> female parity
+        if c < cols - 1:
+            assert t.seams["east"] == "male"
+            assert tile_map[(r, c + 1)].seams["west"] == "female"
+        if r < rows - 1:
+            assert t.seams["north"] == "male"
+            assert tile_map[(r + 1, c)].seams["south"] == "female"
+
+
+def test_dovetail_tenon_and_mortise_have_positive_fdm_clearance_and_wedge_lock() -> None:
+    joinery = JoinerySpec(
+        clearance_mm=0.22,
+        dovetail_depth_mm=6.0,
+        dovetail_neck_mm=5.0,
+        dovetail_head_mm=8.5,
+    )
+    assert joinery.dovetail_head_mm > joinery.dovetail_neck_mm
+
+    # East male tenon at x=100 vs West female mortise at x=100
+    tenon = build_dovetail_tenon_polygon("east", 100.0, 50.0, joinery)
+    mortise = build_dovetail_mortise_polygon("west", 100.0, 50.0, joinery)
+
+    # Mortise strictly encloses the protruding portion of the tenon (positive FDM clearance)
+    protruding_tenon = tenon.intersection(mortise.envelope)
+    assert mortise.contains(tenon.buffer(-0.05))
+    assert mortise.area > protruding_tenon.area
+
+
+@pytest.mark.parametrize("pattern", WALLPAPER_SIX_CORE)
+def test_all_six_patterns_sliding_dovetail_fit_180mm_bed_and_are_watertight(
+    pattern: PatternType,
+) -> None:
+    """Gate 1 & 2: All 6 core patterns fit 180x180 mm bed and yield watertight STLs."""
+    geom = build_lattice_geometry(
+        pattern=pattern,
+        window_w=1.0,
+        window_h=1.5,
+        frame_w=0.04,
+        nx=4,
+        ny=6,
+        bar_w=0.018,
+    )
+    printer = PrinterSpec(bed_x_mm=180.0, bed_y_mm=180.0, bed_z_mm=180.0)
+    joinery = JoinerySpec(
+        mode=JoineryMode.SLIDING_DOVETAIL,
+        scale_factor=0.25,  # 250 x 375 mm study model -> 2 x 3 = 6 tiles
+        depth_mm=12.0,
+    )
+    pkg = build_modular_print_package(geom, printer=printer, joinery=joinery)
+
+    assert pkg.cols >= 2 and pkg.rows >= 2
+    for tm in pkg.tiles:
+        assert tm.fits_bed
+        assert tm.is_watertight
+        assert tm.volume_mm3 > 0.0
+        assert tm.bbox_mm[0] <= printer.bed_x_mm + 1e-3
+        assert tm.bbox_mm[1] <= printer.bed_y_mm + 1e-3
+        assert tm.bbox_mm[2] <= printer.bed_z_mm + 1e-3
+
+        # Round-trip reload via trimesh.load
+        reloaded = trimesh.load(io.BytesIO(tm.stl_bytes), file_type="stl")
+        assert reloaded.is_watertight
+
+
+def test_halflap_dovetail_mode_is_watertight_and_exports_valid_zip(tmp_path: Path) -> None:
+    """Gate 2 & 4: 2-layer Banteok + Jumeokjang mode is watertight with valid ZIP/manifest."""
+    geom = build_lattice_geometry(
+        pattern=PatternType.GWIGAP_SAL,
+        window_w=1.0,
+        window_h=1.5,
+        frame_w=0.04,
+        nx=5,
+        ny=6,
+        bar_w=0.018,
+    )
+    printer = PrinterSpec(bed_x_mm=180.0, bed_y_mm=180.0, bed_z_mm=180.0)
+    joinery = JoinerySpec(
+        mode=JoineryMode.HALFLAP_DOVETAIL,
+        scale_factor=0.25,
+        depth_mm=14.0,
+        clearance_mm=0.22,
+    )
+    zip_path = tmp_path / "gwigap_halflap.zip"
+    pkg = export_modular_stl_zip(geom, zip_path, printer=printer, joinery=joinery)
+
+    assert zip_path.exists()
+    for tm in pkg.tiles:
+        assert tm.fits_bed
+        assert tm.is_watertight
+        assert tm.volume_mm3 > 0.0
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        names = set(zf.namelist())
+        assert "assembly_manifest.json" in names
+        stl_files = [n for n in names if n.endswith(".stl")]
+        assert len(stl_files) == pkg.rows * pkg.cols
+
+        manifest = json.loads(zf.read("assembly_manifest.json").decode("utf-8"))
+        assert manifest["pattern"] == "p6m"
+        assert manifest["joinery_mm"]["mode"] == "halflap_dovetail"
+        assert len(manifest["tiles"]) == pkg.rows * pkg.cols

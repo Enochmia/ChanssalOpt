@@ -31,8 +31,10 @@ from pathlib import Path
 from typing import Optional
 import zipfile
 
+import numpy as np
 from shapely import affinity
 from shapely.geometry import Polygon, box
+from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
 import trimesh
 
@@ -215,7 +217,12 @@ def compute_tile_grid(
         0.5 * joinery.rib_width_mm,
         joinery.dovetail_depth_mm + joinery.clearance_mm + 3.0 * printer.nozzle_mm,
     )
-    min_tile_span = 2.0 * female_rib + 2.0
+    min_tile_span = (
+        2.0 * female_rib
+        + joinery.dovetail_head_mm
+        + 2.0 * joinery.clearance_mm
+        + 2.0
+    )
     if (cols > 1 and dx <= min_tile_span) or (rows > 1 and dy <= min_tile_span):
         raise ValueError(
             f"Scaled tile span ({dx:.1f}x{dy:.1f} mm) is too small to accommodate "
@@ -487,8 +494,70 @@ def build_tile_2d_layers(
 # ---------------------------------------------------------------------------
 
 
+def _ensure_watertight(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """Validate vertices/faces and repair winding normals on a Trimesh."""
+    mesh.process(validate=True)
+    if not mesh.is_volume:
+        trimesh.repair.fix_normals(mesh)
+    return mesh
+
+
+def _extrude_single_polygon(poly: Polygon, height_mm: float) -> trimesh.Trimesh:
+    """Extrude a single Shapely Polygon into a watertight positive-volume Trimesh."""
+    p = orient(poly, sign=1.0)
+    simplified = p.simplify(1e-6, preserve_topology=True)
+    if simplified.is_valid and not simplified.is_empty and simplified.geom_type == "Polygon":
+        p = orient(simplified, sign=1.0)
+
+    # Primary: native manifold3d CrossSection extrusion (guaranteed 2-manifold)
+    try:
+        import manifold3d
+
+        contours = [np.asarray(p.exterior.coords[:-1], dtype=np.float64)]
+        for interior in p.interiors:
+            ring = np.asarray(interior.coords[:-1], dtype=np.float64)
+            if len(ring) >= 3:
+                contours.append(ring)
+
+        cs = manifold3d.CrossSection(contours)
+        if hasattr(cs, "extrude"):
+            solid = cs.extrude(float(height_mm))
+        else:
+            solid = manifold3d.Manifold.extrude(cs, float(height_mm))
+        m_mesh = solid.to_mesh()
+        verts = np.asarray(m_mesh.vert_properties[:, :3], dtype=np.float64)
+        faces = np.asarray(m_mesh.tri_verts, dtype=np.int64)
+        if len(verts) > 0 and len(faces) > 0:
+            mesh = _ensure_watertight(
+                trimesh.Trimesh(vertices=verts, faces=faces, process=True, validate=True)
+            )
+            if mesh.is_watertight and mesh.is_volume:
+                return mesh
+    except Exception:
+        pass
+
+    # Fallback: trimesh polygon extrusion with manifold then earcut
+    last_mesh: Optional[trimesh.Trimesh] = None
+    for engine in ("manifold", "earcut"):
+        try:
+            mesh = _ensure_watertight(
+                trimesh.creation.extrude_polygon(p, height=height_mm, engine=engine)
+            )
+            last_mesh = mesh
+            if mesh.is_watertight and mesh.is_volume:
+                return mesh
+        except Exception:
+            continue
+
+    if last_mesh is not None:
+        return last_mesh
+    return _ensure_watertight(
+        trimesh.creation.extrude_polygon(p, height=height_mm, engine="earcut")
+    )
+
+
 def _extrude_shapely_geometry(geom, height_mm: float) -> trimesh.Trimesh:
-    """Extrude a Shapely Polygon or MultiPolygon using permissive ``earcut``."""
+    """Extrude a Shapely Polygon or MultiPolygon into a watertight Trimesh."""
     polys: list[Polygon] = []
     if geom.geom_type == "Polygon":
         polys = [geom]
@@ -498,13 +567,10 @@ def _extrude_shapely_geometry(geom, height_mm: float) -> trimesh.Trimesh:
     if not polys:
         raise ValueError("Cannot extrude empty 2D geometry")
 
-    meshes = [
-        trimesh.creation.extrude_polygon(p, height=height_mm, engine="earcut")
-        for p in polys
-    ]
+    meshes = [_extrude_single_polygon(p, height_mm=height_mm) for p in polys]
     if len(meshes) == 1:
         return meshes[0]
-    return trimesh.boolean.union(meshes, engine="manifold")
+    return _ensure_watertight(trimesh.boolean.union(meshes, engine="manifold"))
 
 
 def extrude_tile_mesh(
@@ -532,7 +598,9 @@ def extrude_tile_mesh(
         )
         top_mesh = _extrude_shapely_geometry(top_poly, height_mm=top_h)
         top_mesh.apply_translation([0.0, 0.0, top_start])
-        mesh = trimesh.boolean.union([bot_mesh, top_mesh], engine="manifold")
+        mesh = _ensure_watertight(
+            trimesh.boolean.union([bot_mesh, top_mesh], engine="manifold")
+        )
 
     # Translate tile onto print-bed origin (min_x=0, min_y=0, min_z=0)
     bounds = mesh.bounds

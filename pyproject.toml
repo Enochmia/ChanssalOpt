@@ -36,6 +36,9 @@ all = [
     "parametric-hanok[cad,ui,dev]",
 ]
 
+[project.scripts]
+parametric-hanok = "parametric_hanok.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

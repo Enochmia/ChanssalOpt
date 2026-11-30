@@ -152,3 +152,15 @@ def test_halflap_dovetail_mode_is_watertight_and_exports_valid_zip(tmp_path: Pat
         assert manifest["pattern"] == "p6m"
         assert manifest["joinery_mm"]["mode"] == "halflap_dovetail"
         assert len(manifest["tiles"]) == pkg.rows * pkg.cols
+
+
+def test_tiny_scale_raises_clear_value_error() -> None:
+    printer = PrinterSpec(bed_x_mm=180.0, bed_y_mm=180.0, bed_z_mm=180.0)
+    # 1.0 x 1.5 m at scale 0.02 -> 20 x 30 mm (single tile OK, but tiny bed forcing split must raise)
+    small_bed = PrinterSpec(bed_x_mm=45.0, bed_y_mm=45.0, bed_z_mm=180.0)
+    joinery = JoinerySpec(scale_factor=0.05, dovetail_depth_mm=6.0)
+    with pytest.raises(ValueError):
+        compute_tile_grid(1.0, 1.5, small_bed, joinery)
+    # Single tile at scale 0.10 (100 x 150 mm) on 180 mm bed is valid (1x1)
+    tiles, r, c = compute_tile_grid(1.0, 1.5, printer, JoinerySpec(scale_factor=0.10))
+    assert (r, c) == (1, 1) and len(tiles) == 1

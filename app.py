@@ -35,7 +35,6 @@ from parametric_hanok.sun_eaves import (
     EavesGeom,
     EavesOptResult,
     WindowGeom,
-    evaluate_annual_solar_load,
     generate_roof_profile_curve,
     get_annual_solar_table,
     optimize_eaves,
@@ -105,31 +104,6 @@ def _cached_eaves_opt(
         side_right=side_ext,
         lat_for_baseline=lat,
     )
-
-
-@st.cache_data(show_spinner=False)
-def _cached_eaves_eval(
-    lat: float,
-    lon: float,
-    win_w: float,
-    y_sill: float,
-    y_head: float,
-    wall_az: float,
-    projection: float,
-    clearance: float,
-    side_ext: float,
-    w_cool: float,
-    w_heat: float,
-) -> AnnualSolarResult:
-    win = WindowGeom(width=win_w, y_sill=y_sill, y_head=y_head, wall_azimuth=wall_az)
-    solar_df = _cached_solar_table(lat, lon, wall_az)
-    eaves = EavesGeom(
-        projection=projection,
-        clearance=clearance,
-        side_left=side_ext,
-        side_right=side_ext,
-    )
-    return evaluate_annual_solar_load(eaves, win, solar_df, w_cool=w_cool, w_heat=w_heat)
 
 
 @st.cache_data(show_spinner=False)
@@ -248,16 +222,17 @@ def _build_eaves_cross_section_fig(
         )
     )
 
-    # Noon sun rays from optimal eaves tip for Summer (Jun 21), Aug 15, Winter (Dec 21)
+    # Noon sun rays from optimal eaves tip for Summer Solstice, Thermal Lag, Winter Solstice
     y_e = opt_eaves.eaves_height(window)
     l_e = opt_eaves.projection
+    hemi = 1.0 if lat >= 0.0 else -1.0
     ray_specs = [
-        ("Jun 21 Noon", 90.0 - abs(lat - 23.45), "#DC2626", "solid"),
-        ("Aug 15 Noon (Thermal Lag)", 90.0 - abs(lat - 14.0), "#EA580C", "dot"),
-        ("Dec 21 Noon", 90.0 - abs(lat + 23.45), "#2563EB", "dash"),
+        ("Summer Solstice Noon", 90.0 - abs(lat - 23.45 * hemi), "#DC2626", "solid"),
+        ("Peak Heatwave Noon (Thermal Lag)", 90.0 - abs(lat - 14.0 * hemi), "#EA580C", "dot"),
+        ("Winter Solstice Noon", 90.0 - abs(lat + 23.45 * hemi), "#2563EB", "dash"),
     ]
     for label, alt_deg, color, dash in ray_specs:
-        if alt_deg <= 0:
+        if alt_deg <= 0.0 or alt_deg >= 89.9:
             continue
         y_hit = y_e - l_e * math.tan(math.radians(alt_deg))
         fig.add_trace(
@@ -388,14 +363,13 @@ def render_macro_eaves_panel(
 
 
 @st.fragment
-def render_micro_lattice_and_pareto_panel(
+def render_lattice_and_cad_panel(
     win_w: float,
     y_sill: float,
     y_head: float,
-    wall_az: float,
     preset_key: GlazingPresetKey,
 ) -> None:
-    """Views 2, 3, 4: Lattice SVG/CAD Viewer, Multi-Pattern Pareto Front, and ACH50 Sensitivity."""
+    """View 2: Korean Traditional Lattice (6 Wallpaper Groups) & CAD / 3D Print Export."""
     win_h = y_head - y_sill
     preset = GLAZING_PRESETS[preset_key]
     active_eval: AnnualSolarResult | None = st.session_state.get("active_eaves_eval")
@@ -427,6 +401,10 @@ def render_micro_lattice_and_pareto_panel(
         bar_w_mm / 1000.0,
     )
     metrics = calculate_iso10077_uw(geom, preset, shading=active_eval)
+
+    # Share active lattice U_w and frame_w with isolated View 3 & View 4 fragments
+    st.session_state["active_frame_w_mm"] = frame_w_mm
+    st.session_state["active_lattice_uw"] = metrics.u_w
 
     with view_col:
         svg_str = render_svg_string(geom, show_centerlines=show_cl, laser_cut_mode=laser_mode)
@@ -475,16 +453,19 @@ def render_micro_lattice_and_pareto_panel(
                 "Large Bed (256 × 256 × 256 mm — P1S/X1C)": (256.0, 256.0, 256.0),
                 "Custom": (180.0, 180.0, 180.0),
             }
+            # Keep bed preset outside st.form so selecting "Custom" immediately renders X/Y/Z inputs
+            bed_choice = st.selectbox("3D Printer Bed Preset", list(p_presets.keys()), index=0)
+            bx_def, by_def, bz_def = p_presets[bed_choice]
+
             with st.form("print3d_form"):
                 pc1, pc2, pc3 = st.columns(3)
-                bed_choice = pc1.selectbox("3D Printer Bed Preset", list(p_presets.keys()), index=0)
-                bx_def, by_def, bz_def = p_presets[bed_choice]
                 if bed_choice == "Custom":
                     bed_x = pc1.number_input("Bed X (mm)", min_value=80.0, max_value=600.0, value=bx_def, step=10.0)
                     bed_y = pc1.number_input("Bed Y (mm)", min_value=80.0, max_value=600.0, value=by_def, step=10.0)
                     bed_z = pc1.number_input("Bed Z (mm)", min_value=40.0, max_value=600.0, value=bz_def, step=10.0)
                 else:
                     bed_x, bed_y, bed_z = bx_def, by_def, bz_def
+                    pc1.caption(f"Bed Volume: {bed_x:.0f} × {bed_y:.0f} × {bed_z:.0f} mm")
 
                 j_mode = pc2.selectbox(
                     "Traditional Joinery Mode",
@@ -501,25 +482,41 @@ def render_micro_lattice_and_pareto_panel(
                 gen_stl = st.form_submit_button("Generate Watertight Modular STL (.zip)")
 
             if gen_stl:
-                pkg = build_modular_print_package(
-                    geom=geom,
-                    printer=PrinterSpec(bed_x_mm=bed_x, bed_y_mm=bed_y, bed_z_mm=bed_z),
-                    joinery=JoinerySpec(
-                        mode=j_mode,
-                        depth_mm=depth_mm,
-                        clearance_mm=clearance_mm,
-                        scale_factor=scale_3d,
-                    ),
-                )
+                try:
+                    pkg = build_modular_print_package(
+                        geom=geom,
+                        printer=PrinterSpec(bed_x_mm=bed_x, bed_y_mm=bed_y, bed_z_mm=bed_z),
+                        joinery=JoinerySpec(
+                            mode=j_mode,
+                            depth_mm=depth_mm,
+                            clearance_mm=clearance_mm,
+                            scale_factor=scale_3d,
+                        ),
+                    )
+                    st.session_state["print3d_pkg"] = {
+                        "tile_count": len(pkg.tiles),
+                        "rows": pkg.rows,
+                        "cols": pkg.cols,
+                        "all_watertight": all(t.is_watertight for t in pkg.tiles),
+                        "all_fit_bed": all(t.fits_bed for t in pkg.tiles),
+                        "zip_bytes": pkg.zip_bytes,
+                        "filename": f"chanssal_{selected_pattern.value}_{pkg.rows}x{pkg.cols}_{j_mode.value}.zip",
+                    }
+                except ValueError as err:
+                    st.error(f"3D Joinery configuration error: {err}")
+
+            saved_pkg = st.session_state.get("print3d_pkg")
+            if saved_pkg:
                 st.success(
-                    f"Generated **{len(pkg.tiles)} modular STL tiles** ({pkg.rows}×{pkg.cols} grid) — "
-                    f"Watertight: **{all(t.is_watertight for t in pkg.tiles)}**, "
-                    f"All fit bed: **{all(t.fits_bed for t in pkg.tiles)}**"
+                    f"Generated **{saved_pkg['tile_count']} modular STL tiles** "
+                    f"({saved_pkg['rows']}×{saved_pkg['cols']} grid) — "
+                    f"Watertight: **{saved_pkg['all_watertight']}**, "
+                    f"All fit bed: **{saved_pkg['all_fit_bed']}**"
                 )
                 st.download_button(
-                    label=f"Download {len(pkg.tiles)} Modular STL Tiles (.zip + manifest)",
-                    data=pkg.zip_bytes,
-                    file_name=f"chanssal_{selected_pattern.value}_{pkg.rows}x{pkg.cols}_{j_mode.value}.zip",
+                    label=f"Download {saved_pkg['tile_count']} Modular STL Tiles (.zip + manifest)",
+                    data=saved_pkg["zip_bytes"],
+                    file_name=saved_pkg["filename"],
                     mime="application/zip",
                     use_container_width=True,
                 )
@@ -529,7 +526,20 @@ def render_micro_lattice_and_pareto_panel(
                 "(`pip install -e '.[print3d]'`: `trimesh`, `mapbox-earcut`, `manifold3d`)."
             )
 
-    st.divider()
+
+@st.fragment
+def render_pareto_panel(
+    win_w: float,
+    y_sill: float,
+    y_head: float,
+    wall_az: float,
+    preset_key: GlazingPresetKey,
+) -> None:
+    """View 3: Multi-Pattern Hybrid Discrete–Continuous Pareto Front (isolated fragment)."""
+    preset = GLAZING_PRESETS[preset_key]
+    active_eval: AnnualSolarResult | None = st.session_state.get("active_eaves_eval")
+    frame_w_mm: float = float(st.session_state.get("active_frame_w_mm", 40.0))
+
     st.subheader("3. Multi-Pattern Hybrid Discrete–Continuous Pareto Front")
     st.caption(
         f"Active Glazing Preset: **{preset.name_en} ({preset.name_ko})** — "
@@ -586,9 +596,23 @@ def render_micro_lattice_and_pareto_panel(
             height=420,
             margin={"l": 40, "r": 20, "t": 45, "b": 40},
         )
-        st.plotly_chart(fig_p, use_container_width=True)
+        st.session_state["pareto_fig"] = fig_p
 
-    st.divider()
+    saved_fig = st.session_state.get("pareto_fig")
+    if saved_fig is not None:
+        st.plotly_chart(saved_fig, use_container_width=True)
+
+
+@st.fragment
+def render_infiltration_panel(
+    win_w: float,
+    y_sill: float,
+    y_head: float,
+) -> None:
+    """View 4: Infiltration (ACH50) Sensitivity vs. Window Conduction (isolated fragment)."""
+    win_h = y_head - y_sill
+    active_uw: float = float(st.session_state.get("active_lattice_uw", 2.40))
+
     st.subheader("4. Infiltration (ACH50) Sensitivity vs. Window Conduction")
     st.caption(
         "Based on KIEAE blower-door field measurements of 16 Shin-Hanok houses "
@@ -602,7 +626,7 @@ def render_micro_lattice_and_pareto_panel(
         custom_ach50 = st.slider("Target Site ACH50 (h⁻¹)", min_value=0.5, max_value=60.0, value=10.0, step=0.5)
     with inf_c2:
         inf_df = compute_infiltration_comparison(
-            uw=metrics.u_w,
+            uw=active_uw,
             window_area=win_w * win_h,
             room_vol=room_vol,
             delta_t=delta_t,
@@ -618,7 +642,7 @@ def render_micro_lattice_and_pareto_panel(
         )
         fig_inf.update_layout(
             barmode="group",
-            title=f"Heat Loss Comparison at ΔT={delta_t:.1f} K (U_w={metrics.u_w:.2f} W/m²K)",
+            title=f"Heat Loss Comparison at ΔT={delta_t:.1f} K (U_w={active_uw:.2f} W/m²K)",
             yaxis_title="Heat Loss (W)",
             height=340,
             margin={"l": 40, "r": 20, "t": 45, "b": 40},
@@ -639,7 +663,7 @@ def main() -> None:
     st.title("ChanssalOpt — Parametric-Hanok Architectural Optimization System")
     st.caption(
         "Closed-loop annual VSA/3D eaves shading + 6 Korean wallpaper-group lattices + "
-        "EN ISO 10077-1 thermal Pareto optimization + true-mm SVG / multi-layer DXF export."
+        "EN ISO 10077-1 thermal Pareto optimization + true-mm SVG / multi-layer DXF / modular 3D STL export."
     )
 
     with st.sidebar:
@@ -674,7 +698,11 @@ def main() -> None:
         lat, lon, win_w, y_sill, y_head, wall_az, side_ext, w_cool, w_heat, pitch_deg
     )
     st.divider()
-    render_micro_lattice_and_pareto_panel(win_w, y_sill, y_head, wall_az, preset_key)
+    render_lattice_and_cad_panel(win_w, y_sill, y_head, preset_key)
+    st.divider()
+    render_pareto_panel(win_w, y_sill, y_head, wall_az, preset_key)
+    st.divider()
+    render_infiltration_panel(win_w, y_sill, y_head)
 
 
 if __name__ == "__main__":

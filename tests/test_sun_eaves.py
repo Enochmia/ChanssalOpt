@@ -14,7 +14,6 @@ from parametric_hanok.sun_eaves import (
     compute_2d_vsa_shading_fraction,
     compute_3d_shading_fraction,
     compute_vsa_deg,
-    evaluate_annual_solar_load,
     generate_roof_profile_curve,
     get_annual_solar_table,
     normalize_relative_azimuth,
@@ -142,3 +141,23 @@ def test_normalize_relative_azimuth() -> None:
     assert normalize_relative_azimuth(90.0, 180.0) == -90.0
     assert normalize_relative_azimuth(270.0, 180.0) == 90.0
     assert normalize_relative_azimuth(0.0, 180.0) == -180.0
+
+
+def test_zenith_90_and_southern_hemisphere_and_helsinki_no_nan() -> None:
+    win = WindowGeom(width=2.0, y_sill=0.4, y_head=2.0)
+    eaves = EavesGeom(projection=1.05, clearance=0.3)
+
+    # Direct zenith (90 deg) must not overflow tan(90 deg)
+    assert compute_vsa_deg(90.0, 0.0) == 90.0
+    assert compute_3d_shading_fraction(eaves, win, 90.0, 0.0) == 1.0
+
+    # Southern Hemisphere (-37.57 deg) mirrors Seoul (+37.57 deg) solstice baseline
+    s_north = solstice_closed_form_eaves(37.5665, win, fixed_clearance=0.3)
+    s_south = solstice_closed_form_eaves(-37.5665, win, fixed_clearance=0.3)
+    assert math.isclose(s_north.projection, s_south.projection, rel_tol=1e-9)
+
+    # High-latitude Helsinki (60.17 N): winter 09:00 below horizon must never produce NaN
+    hel_df = get_annual_solar_table(60.1699, 24.9384, year=2026)
+    assert not hel_df["poa_direct"].isna().any()
+    assert not hel_df["poa_global"].isna().any()
+    assert (hel_df["poa_direct"] >= 0.0).all()

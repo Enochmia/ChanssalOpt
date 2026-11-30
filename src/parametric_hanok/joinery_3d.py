@@ -31,7 +31,6 @@ from pathlib import Path
 from typing import Optional
 import zipfile
 
-import numpy as np
 from shapely import affinity
 from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
@@ -212,6 +211,18 @@ def compute_tile_grid(
     dx = w_mm / float(cols)
     dy = h_mm / float(rows)
 
+    female_rib = max(
+        0.5 * joinery.rib_width_mm,
+        joinery.dovetail_depth_mm + joinery.clearance_mm + 3.0 * printer.nozzle_mm,
+    )
+    min_tile_span = 2.0 * female_rib + 2.0
+    if (cols > 1 and dx <= min_tile_span) or (rows > 1 and dy <= min_tile_span):
+        raise ValueError(
+            f"Scaled tile span ({dx:.1f}x{dy:.1f} mm) is too small to accommodate "
+            f"opposing joinery ribs/mortises (minimum {min_tile_span:.1f} mm). "
+            f"Increase scale_factor or reduce dovetail_depth_mm."
+        )
+
     tiles: list[ModuleTileSpec] = []
     for r in range(rows):
         for c in range(cols):
@@ -368,10 +379,18 @@ def build_tile_2d_layers(
 
     # Stage 2: Universal connecting sub-frame ribs along all interior seams.
     # Female seams require enough rib depth to hold the mortise + 3 nozzle walls.
-    male_rib = 0.5 * joinery.rib_width_mm
+    # In HALFLAP_DOVETAIL, male seams also require >= step + 3 nozzle walls so the
+    # top-layer recess never severs the connecting rib.
+    step = 0.5 * joinery.dovetail_depth_mm
+    min_wall = 3.0 * nozzle_mm
+    male_rib = (
+        max(0.5 * joinery.rib_width_mm, step + min_wall)
+        if joinery.mode is JoineryMode.HALFLAP_DOVETAIL
+        else 0.5 * joinery.rib_width_mm
+    )
     female_rib = max(
         0.5 * joinery.rib_width_mm,
-        joinery.dovetail_depth_mm + joinery.clearance_mm + 3.0 * nozzle_mm,
+        joinery.dovetail_depth_mm + joinery.clearance_mm + min_wall,
     )
     rib_parts = [clipped]
     if tile.seams["east"] != "none":
@@ -388,6 +407,10 @@ def build_tile_2d_layers(
         rib_parts.append(box(x0, y0, x1, y0 + w_r))
 
     base_poly = _clean_polygon(unary_union(rib_parts))
+
+    # Single-tile fast path: no internal seams -> single full-height extrusion
+    if all(role == "none" for role in tile.seams.values()):
+        return base_poly, None
 
     # Stage 3: Apply Jumeokjang dovetail tenons (male) and mortises (female)
     tenons: list[Polygon] = []
@@ -415,21 +438,41 @@ def build_tile_2d_layers(
     if joinery.mode is JoineryMode.SLIDING_DOVETAIL:
         return bot_poly, None
 
-    # HALFLAP_DOVETAIL: Top layer [D/2, D] forms interlocking Banteok Z-lock shoulder
-    step = 0.5 * joinery.dovetail_depth_mm
+    # HALFLAP_DOVETAIL: Top layer [D/2, D] forms interlocking Banteok Z-lock shoulder.
+    # Apply corner setback (corner_pad = step + clearance_mm) so lips/recesses on
+    # perpendicular seams never collide at 4-tile interior intersections.
     lip = max(0.5, step - joinery.clearance_mm)
+    corner_pad = step + joinery.clearance_mm
     top_poly = base_poly
 
     recesses: list[Polygon] = []
     lips: list[Polygon] = []
-    if tile.seams["east"] == "male":
-        recesses.append(box(x1 - step, y0 - _ROOT_OVERLAP_MM, x1 + _ROOT_OVERLAP_MM, y1 + _ROOT_OVERLAP_MM))
-    if tile.seams["north"] == "male":
-        recesses.append(box(x0 - _ROOT_OVERLAP_MM, y1 - step, x1 + _ROOT_OVERLAP_MM, y1 + _ROOT_OVERLAP_MM))
-    if tile.seams["west"] == "female":
-        lips.append(box(x0 - lip, y0, x0 + _ROOT_OVERLAP_MM, y1))
-    if tile.seams["south"] == "female":
-        lips.append(box(x0, y0 - lip, x1, y0 + _ROOT_OVERLAP_MM))
+    if tile.seams["east"] == "male" and (y1 - y0) > 2.0 * corner_pad:
+        recesses.append(
+            box(x1 - step, y0 + corner_pad, x1 + _ROOT_OVERLAP_MM, y1 - corner_pad)
+        )
+    if tile.seams["north"] == "male" and (x1 - x0) > 2.0 * corner_pad:
+        recesses.append(
+            box(x0 + corner_pad, y1 - step, x1 - corner_pad, y1 + _ROOT_OVERLAP_MM)
+        )
+    if tile.seams["west"] == "female" and (y1 - y0) > 2.0 * (corner_pad + joinery.clearance_mm):
+        lips.append(
+            box(
+                x0 - lip,
+                y0 + corner_pad + joinery.clearance_mm,
+                x0 + _ROOT_OVERLAP_MM,
+                y1 - corner_pad - joinery.clearance_mm,
+            )
+        )
+    if tile.seams["south"] == "female" and (x1 - x0) > 2.0 * (corner_pad + joinery.clearance_mm):
+        lips.append(
+            box(
+                x0 + corner_pad + joinery.clearance_mm,
+                y0 - lip,
+                x1 - corner_pad - joinery.clearance_mm,
+                y0 + _ROOT_OVERLAP_MM,
+            )
+        )
 
     if lips:
         top_poly = _clean_polygon(unary_union([top_poly, *lips]))
@@ -476,11 +519,19 @@ def extrude_tile_mesh(
         mesh = _extrude_shapely_geometry(bot_poly, height_mm=joinery.depth_mm)
     else:
         half_d = 0.5 * joinery.depth_mm
+        # Reserve positive vertical Z-clearance (c_z) on the mating half-lap step
+        # so the female upper lip clears the male lower shoulder cleanly.
+        z_clear = min(0.20, joinery.clearance_mm)
+        has_male = tile.seams["east"] == "male" or tile.seams["north"] == "male"
+        bot_h = (half_d - z_clear) if has_male else half_d
+        top_start = bot_h
+        top_h = joinery.depth_mm - top_start
+
         bot_mesh = _extrude_shapely_geometry(
-            bot_poly, height_mm=half_d + _Z_UNION_OVERLAP_MM
+            bot_poly, height_mm=bot_h + _Z_UNION_OVERLAP_MM
         )
-        top_mesh = _extrude_shapely_geometry(top_poly, height_mm=half_d)
-        top_mesh.apply_translation([0.0, 0.0, half_d])
+        top_mesh = _extrude_shapely_geometry(top_poly, height_mm=top_h)
+        top_mesh.apply_translation([0.0, 0.0, top_start])
         mesh = trimesh.boolean.union([bot_mesh, top_mesh], engine="manifold")
 
     # Translate tile onto print-bed origin (min_x=0, min_y=0, min_z=0)

@@ -61,13 +61,33 @@ SITE_PRESETS: dict[str, tuple[float, float]] = {
 }
 
 PATTERN_LABELS: dict[PatternType, str] = {
-    PatternType.TTI_SAL: "Tti-sal / A-ja-sal (띠살 · 아자살, pmm)",
-    PatternType.YONG_JA_SAL: "Yong-ja-sal (용자살, cmm)",
-    PatternType.WAN_JA_SAL: "Wan-ja-sal (완자살 · 卍, p4)",
-    PatternType.JEONG_JA_SAL: "Jeong-ja-sal (정자살, p4m)",
-    PatternType.BIT_SAL: "45° Bit-sal (빗살, p4m diagonal)",
-    PatternType.GWIGAP_SAL: "Gwigap-sal (귀갑살 · 소슬빗살, p6m)",
-    PatternType.ROTATIONAL_P2: "Modified Rotational (변형 회전살, p2)",
+    PatternType.TTI_SAL: "Tti-sal (띠살, pmm)",
+    PatternType.A_JA_SAL: "A-ja-sal (아자살 · 亞, pmm)",
+    PatternType.JEONG_JA_SAL: "Jeong-ja-sal (정자살 · 井, p4m)",
+    PatternType.BIT_SAL: "Bit-sal (빗살 · 순수 45°/135° 마름모, p4m)",
+    PatternType.GYEOKJA_BIT_SAL: "Gyeokja-bit-sal (격자빗살 · 격자교살, p4m)",
+    PatternType.YONG_JA_SAL: "Yong-ja-sal (용자살 · 用, pmm)",
+    PatternType.WAN_JA_SAL: "Wan-ja-sal (완자살 · 연귀 겹사각형, p4m)",
+    PatternType.GWIGAP_SAL: "Gwigap-sal (귀갑살 · 정육각, p6m)",
+    PatternType.SUTDAE_SAL: "Sutdae-sal (숫대살 · 줏대살, cmm)",
+    PatternType.SOSEUL_TRI_SAL: "Semo-soseul-bit-sal (세모솟을빗살, p6m)",
+    PatternType.SOSEUL_HEX_SAL: "Yukmo-soseul-bit-sal (육모솟을빗살, p6m)",
+}
+
+# Authentic default (nx, ny, min_nx, min_ny) per pattern so every traditional
+# lattice opens in recognizable proportions on first selection.
+PATTERN_DEFAULT_CELLS: dict[PatternType, tuple[int, int, int, int]] = {
+    PatternType.TTI_SAL: (8, 2, 2, 1),
+    PatternType.A_JA_SAL: (2, 2, 1, 1),
+    PatternType.JEONG_JA_SAL: (4, 6, 2, 2),
+    PatternType.BIT_SAL: (4, 6, 2, 2),
+    PatternType.GYEOKJA_BIT_SAL: (4, 6, 2, 2),
+    PatternType.YONG_JA_SAL: (2, 4, 2, 2),
+    PatternType.WAN_JA_SAL: (1, 2, 1, 1),
+    PatternType.GWIGAP_SAL: (4, 6, 2, 2),
+    PatternType.SUTDAE_SAL: (2, 3, 1, 1),
+    PatternType.SOSEUL_TRI_SAL: (4, 6, 2, 2),
+    PatternType.SOSEUL_HEX_SAL: (4, 6, 2, 2),
 }
 
 # ---------------------------------------------------------------------------
@@ -369,12 +389,12 @@ def render_lattice_and_cad_panel(
     y_head: float,
     preset_key: GlazingPresetKey,
 ) -> None:
-    """View 2: Korean Traditional Lattice (6 Wallpaper Groups) & CAD / 3D Print Export."""
+    """View 2: Korean Traditional Lattice (전통 창살) & CAD / 3D Print Export."""
     win_h = y_head - y_sill
     preset = GLAZING_PRESETS[preset_key]
     active_eval: AnnualSolarResult | None = st.session_state.get("active_eaves_eval")
 
-    st.subheader("2. Korean Traditional Lattice (6 Wallpaper Groups) & CAD Export")
+    st.subheader("2. Korean Traditional Lattice (전통 창살) & CAD Export")
     ctrl_col, view_col = st.columns([1, 1.3])
 
     with ctrl_col:
@@ -384,8 +404,23 @@ def render_lattice_and_cad_panel(
             format_func=lambda p: PATTERN_LABELS[p],
             index=0,
         )
-        nx = st.slider("Horizontal Cells (nx)", min_value=2, max_value=10, value=4, step=1)
-        ny = st.slider("Vertical Cells (ny)", min_value=2, max_value=12, value=6, step=1)
+        def_nx, def_ny, min_nx, min_ny = PATTERN_DEFAULT_CELLS[selected_pattern]
+        nx = st.slider(
+            "Horizontal Cells (nx)",
+            min_value=min_nx,
+            max_value=10,
+            value=def_nx,
+            step=1,
+            key=f"nx_{selected_pattern.value}",
+        )
+        ny = st.slider(
+            "Vertical Cells (ny)",
+            min_value=min_ny,
+            max_value=12,
+            value=def_ny,
+            step=1,
+            key=f"ny_{selected_pattern.value}",
+        )
         bar_w_mm = st.slider("Lattice Bar Width w (mm)", min_value=12, max_value=35, value=18, step=1)
         frame_w_mm = st.slider("Outer Ulgeomi Frame (mm)", min_value=25, max_value=60, value=40, step=5)
         show_cl = st.checkbox("Show Joinery Centerlines", value=False)
@@ -550,8 +585,8 @@ def render_pareto_panel(
     with st.form("pareto_form"):
         selected_patterns = st.multiselect(
             "Patterns to Compare on Pareto Front",
-            options=list(WALLPAPER_SIX_CORE),
-            default=[PatternType.TTI_SAL, PatternType.JEONG_JA_SAL, PatternType.WAN_JA_SAL, PatternType.GWIGAP_SAL],
+            options=list(PatternType),
+            default=[PatternType.TTI_SAL, PatternType.A_JA_SAL, PatternType.JEONG_JA_SAL, PatternType.GWIGAP_SAL],
             format_func=lambda p: PATTERN_LABELS[p],
         )
         run_pareto = st.form_submit_button("Run Multi-Pattern Pareto Optimization", type="primary")

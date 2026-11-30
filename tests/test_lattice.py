@@ -1,0 +1,117 @@
+"""Unit tests for parametric_hanok.lattice_symmetry (Day 2 verification gate)."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+from shapely.geometry import LineString
+
+from parametric_hanok.lattice_symmetry import (
+    WALLPAPER_SIX_CORE,
+    PatternType,
+    apply_affine_to_segments,
+    build_lattice_geometry,
+    deduplicate_edges,
+    generate_lattice_centerlines,
+    get_point_group_matrices,
+    mat_reflect_x,
+    mat_rotate,
+)
+
+
+def test_point_group_orders() -> None:
+    """Verify exact symmetry group order for all 6 Korean wallpaper groups."""
+    assert len(get_point_group_matrices("p2")) == 2
+    assert len(get_point_group_matrices("pmm")) == 4
+    assert len(get_point_group_matrices("cmm")) == 4
+    assert len(get_point_group_matrices("p4")) == 4
+    assert len(get_point_group_matrices("p4m")) == 8
+    assert len(get_point_group_matrices("p6m", cx=0.0, cy=0.0)) == 12
+
+
+def test_p4_wanja_is_chiral_rotation_only() -> None:
+    """Wan-ja-sal (p4) must be invariant under 90-deg rotation but NOT x-reflection."""
+    lines = generate_lattice_centerlines(
+        PatternType.WAN_JA_SAL, inner_box=(1.0, 1.0), nx=1, ny=1
+    )
+    segs = [(tuple(l.coords[0]), tuple(l.coords[-1])) for l in lines]
+
+    def _canon_set(seg_list):
+        out = set()
+        for (x0, y0), (x1, y1) in seg_list:
+            p0 = (round(x0, 5), round(y0, 5))
+            p1 = (round(x1, 5), round(y1, 5))
+            out.add((p0, p1) if p0 < p1 else (p1, p0))
+        return out
+
+    base = _canon_set(segs)
+    rot90 = _canon_set(apply_affine_to_segments(segs, mat_rotate(90.0, 0.5, 0.5)))
+    refx = _canon_set(apply_affine_to_segments(segs, mat_reflect_x(0.5)))
+
+    assert rot90 == base
+    assert refx != base
+
+
+def test_deduplicate_edges_removes_reversed_and_duplicate_segments() -> None:
+    lines = [
+        LineString([(0.0, 0.0), (1.0, 0.0)]),
+        LineString([(1.0, 0.0), (0.0, 0.0)]),           # reversed duplicate
+        LineString([(0.0, 0.0), (1.0 + 1e-8, 0.0)]),   # within 1e-4 mm tolerance
+        LineString([(0.5, 0.5), (0.5, 0.5)]),           # zero-length degenerate
+        LineString([(0.0, 0.0), (0.0, 1.0)]),           # distinct segment
+    ]
+    dedup = deduplicate_edges(lines, tol_mm=1e-4)
+    assert len(dedup) == 2
+
+
+@pytest.mark.parametrize("pattern", list(PatternType))
+def test_all_patterns_day2_verification_gate(pattern: PatternType) -> None:
+    """Day 2 gate: 0 floating segments, 0 duplicate edges, |A_f + A_g - A_tot| < 1e-6."""
+    res = build_lattice_geometry(
+        pattern=pattern,
+        window_w=1.0,
+        window_h=1.5,
+        frame_w=0.04,
+        nx=4,
+        ny=6,
+        bar_w=0.018,
+    )
+
+    # Zero floating wood segments and single connected wood polygon
+    assert res.floating_component_count == 0
+    assert res.is_connected
+
+    # Exact area conservation: |A_f + A_g - A_tot| < 1e-6 m^2
+    assert abs((res.A_f + res.A_g) - res.A_tot) < 1e-6
+    assert 0.0 < res.A_f < res.A_tot
+    assert 0.0 < res.A_g < res.A_tot
+    assert res.l_g > 0.0
+    assert len(res.glazing_holes) > 0
+
+    # Zero duplicate edges remaining in final centerlines
+    re_dedup = deduplicate_edges(res.centerlines, tol_mm=1e-4)
+    assert len(re_dedup) == len(res.centerlines)
+
+    # All centerlines strictly inside inner frame box (no overhang past Ulgeomi)
+    for line in res.centerlines:
+        assert res.inner_box.buffer(1e-7).covers(line)
+
+
+def test_gwigap_p6m_has_longer_thermal_bridge_perimeter_than_ttisal_pmm() -> None:
+    """Verify geometric basis for EN ISO 10077-1 differentiation: p6m l_g > pmm l_g."""
+    tti = build_lattice_geometry(
+        PatternType.TTI_SAL, window_w=1.0, window_h=1.5, frame_w=0.04, nx=4, ny=6, bar_w=0.018
+    )
+    gwigap = build_lattice_geometry(
+        PatternType.GWIGAP_SAL, window_w=1.0, window_h=1.5, frame_w=0.04, nx=8, ny=6, bar_w=0.014
+    )
+
+    assert gwigap.l_g > tti.l_g
+    assert len(gwigap.glazing_holes) > len(tti.glazing_holes)
+
+
+def test_six_core_wallpaper_groups_distinct() -> None:
+    groups = {p.wallpaper_group for p in WALLPAPER_SIX_CORE}
+    assert groups == {"pmm", "cmm", "p4", "p4m", "p6m", "p2"}

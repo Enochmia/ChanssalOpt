@@ -15,7 +15,6 @@ Implements:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta, timezone
 import math
 from typing import Optional, Sequence
 
@@ -168,15 +167,20 @@ class EavesOptResult:
     nfev: int
 
 
-def _resolve_timezone(lat: float, lon: float, tz: Optional[str] = None) -> str | timezone:
-    """Resolve timezone string or fixed UTC offset from longitude."""
+def _resolve_timezone(lat: float, lon: float, tz: Optional[str] = None) -> str:
+    """Resolve IANA timezone string from coordinates or fixed UTC offset."""
     if tz is not None:
         return tz
     # Use KST (Asia/Seoul, UTC+9) for Korean Peninsula coordinates
     if 33.0 <= lat <= 43.5 and 124.0 <= lon <= 132.0:
         return "Asia/Seoul"
     offset_hours = int(round(lon / 15.0))
-    return timezone(timedelta(hours=offset_hours))
+    if offset_hours == 0:
+        return "UTC"
+    # IANA Etc/GMT uses POSIX inverted signs (Etc/GMT-2 == UTC+02:00)
+    if offset_hours > 0:
+        return f"Etc/GMT-{offset_hours}"
+    return f"Etc/GMT+{-offset_hours}"
 
 
 def normalize_relative_azimuth(sun_azimuth_deg: float, wall_azimuth_deg: float) -> float:

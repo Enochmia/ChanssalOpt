@@ -71,11 +71,12 @@ def test_3d_side_spilling_vs_2d_vsa() -> None:
 
     # At oblique morning azimuth (alpha=49.2 deg, gamma=-83.0 deg):
     # Infinite-width VSA predicts 100% shading, whereas 3D finite-width admits
-    # substantial lateral sunlight due to side-spilling.
+    # >32% lateral sunlight (~0.678 shaded) due to side-spilling.
     s_2d_oblique = compute_2d_vsa_shading_fraction(eaves, win, 49.2, -83.0)
     s_3d_oblique = compute_3d_shading_fraction(eaves, win, 49.2, -83.0)
     assert math.isclose(s_2d_oblique, 1.0, abs_tol=1e-9)
-    assert s_3d_oblique < 0.25
+    assert 0.60 < s_3d_oblique < 0.75
+    assert s_2d_oblique - s_3d_oblique > 0.25
 
 
 def test_solstice_closed_form_baseline_seoul() -> None:

@@ -1,16 +1,20 @@
 """Micro-scale Korean traditional window lattice (*Changsal*) symmetry engine.
 
-Implements authentic Korean traditional *Changsal* geometric patterns using
+Implements 11 authentic Korean traditional *Changsal* geometric patterns using
 exact 2D homogeneous affine transformation matrices and Shapely boolean
-geometry (all spatial quantities in **meters**; CAD exporters convert to mm):
+geometry (all spatial quantities in **meters**; CAD exporters convert to mm).
+``get_point_group_matrices`` provides all 6 crystallographic point-group
+generators (``p2``, ``p4``, ``pmm``, ``cmm``, ``p4m``, ``p6m``), while the 11
+traditional Korean lattice drawings instantiate the 4 constructible reflection
+groups (``pmm``, ``cmm``, ``p4m``, ``p6m``):
 
 - ``TTI_SAL`` (띠살, ``pmm``): dense vertical stiles with banded horizontal rails
 - ``A_JA_SAL`` (아자살 · 亞, ``pmm``): central square framed by 亞-shaped orthogonal bars
 - ``JEONG_JA_SAL`` (정자살 · 井, ``p4m``): uniform orthogonal square grid
 - ``BIT_SAL`` (빗살, ``p4m``): pure 45°/135° diagonal rhombus lattice (no orthogonal bars)
 - ``GYEOKJA_BIT_SAL`` (격자빗살 · 격자교살, ``p4m``): orthogonal grid + 45°/135° diagonals
-- ``YONG_JA_SAL`` (용자살 · 用, ``pmm``): sparse open rectangular lattice for bright *Yeongchang*
-- ``WAN_JA_SAL`` (완자살, ``p4m``): interlocking squares with mitered corner junctions
+- ``YONG_JA_SAL`` (용자살 · 用, ``pmm``, CLI key ``"cmm"``): sparse open rectangular lattice for bright *Yeongchang*
+- ``WAN_JA_SAL`` (완자살, ``p4m``, CLI key ``"p4"``): interlocking squares with mitered corner junctions
 - ``GWIGAP_SAL`` (귀갑살, ``p6m``): 60° hexagonal tortoiseshell honeycomb
 - ``SUTDAE_SAL`` (숫대살 · 줏대살, ``cmm``): woven counting-rod (*Sangaji*) orthogonal bars
 - ``SOSEUL_TRI_SAL`` (세모솟을빗살, ``p6m``): 30°/150° diagonals + verticals at intersections
@@ -88,7 +92,7 @@ class PatternType(str, Enum):
 
 WALLPAPER_SIX_CORE: tuple[PatternType, ...] = (
     PatternType.TTI_SAL,
-    PatternType.A_JA_SAL,
+    PatternType.SUTDAE_SAL,
     PatternType.JEONG_JA_SAL,
     PatternType.BIT_SAL,
     PatternType.WAN_JA_SAL,
@@ -719,8 +723,9 @@ def build_lattice_geometry(
     Parameters
     ----------
     pattern:
-        ``PatternType`` enum or string value (``pmm``, ``cmm``, ``p4``, ``p4m``,
-        ``p4m_diag``, ``p6m``, ``p2``).
+        ``PatternType`` enum or string value (``pmm``, ``pmm_aja``, ``p4m``,
+        ``p4m_diag``, ``p4m_grid_diag``, ``cmm``, ``p4``, ``p6m``,
+        ``cmm_sutdae``, ``p6m_soseul_tri``, ``p6m_soseul_hex``).
     window_w, window_h:
         Total outer window dimensions in meters (e.g. 1.0 m x 1.5 m).
     frame_w:

@@ -556,13 +556,23 @@ def _extrude_single_polygon(poly: Polygon, height_mm: float) -> trimesh.Trimesh:
     )
 
 
+def _collect_polygons(geom) -> list[Polygon]:
+    """Recursively collect non-degenerate Shapely Polygons from arbitrary geometries."""
+    if geom.is_empty:
+        return []
+    if geom.geom_type == "Polygon":
+        return [geom] if geom.area > 1e-4 else []
+    if hasattr(geom, "geoms"):
+        out: list[Polygon] = []
+        for g in geom.geoms:
+            out.extend(_collect_polygons(g))
+        return out
+    return []
+
+
 def _extrude_shapely_geometry(geom, height_mm: float) -> trimesh.Trimesh:
     """Extrude a Shapely Polygon or MultiPolygon into a watertight Trimesh."""
-    polys: list[Polygon] = []
-    if geom.geom_type == "Polygon":
-        polys = [geom]
-    elif hasattr(geom, "geoms"):
-        polys = [g for g in geom.geoms if g.geom_type == "Polygon" and g.area > 1e-4]
+    polys = _collect_polygons(geom)
 
     if not polys:
         raise ValueError("Cannot extrude empty 2D geometry")
@@ -585,21 +595,25 @@ def extrude_tile_mesh(
         mesh = _extrude_shapely_geometry(bot_poly, height_mm=joinery.depth_mm)
     else:
         half_d = 0.5 * joinery.depth_mm
-        # Reserve positive vertical Z-clearance (c_z) on the mating half-lap step
-        # so the female upper lip clears the male lower shoulder cleanly.
+        # Reserve symmetric vertical Z-clearance across EVERY mating half-lap seam
+        # (including middle tiles with both female west/south and male east/north):
+        # - bottom slab [0, D/2 - c_z/2] carries male tenons & female mortises
+        # - middle slab [D/2 - c_z/2, D/2 + c_z/2] keeps only shared body/ribs (bot ∩ top)
+        # - top slab [D/2 + c_z/2, D] carries female upper lips & male recesses
         z_clear = min(0.20, joinery.clearance_mm)
-        has_male = tile.seams["east"] == "male" or tile.seams["north"] == "male"
-        bot_h = (half_d - z_clear) if has_male else half_d
-        top_start = bot_h
-        top_h = joinery.depth_mm - top_start
+        z_lo = half_d - 0.5 * z_clear
+        z_hi = half_d + 0.5 * z_clear
 
-        bot_mesh = _extrude_shapely_geometry(
-            bot_poly, height_mm=bot_h + _Z_UNION_OVERLAP_MM
+        mid_poly = _clean_polygon(bot_poly.intersection(top_poly))
+        bot_mesh = _extrude_shapely_geometry(bot_poly, height_mm=z_lo)
+        mid_mesh = _extrude_shapely_geometry(
+            mid_poly, height_mm=(z_hi - z_lo) + 2.0 * _Z_UNION_OVERLAP_MM
         )
-        top_mesh = _extrude_shapely_geometry(top_poly, height_mm=top_h)
-        top_mesh.apply_translation([0.0, 0.0, top_start])
+        mid_mesh.apply_translation([0.0, 0.0, z_lo - _Z_UNION_OVERLAP_MM])
+        top_mesh = _extrude_shapely_geometry(top_poly, height_mm=joinery.depth_mm - z_hi)
+        top_mesh.apply_translation([0.0, 0.0, z_hi])
         mesh = _ensure_watertight(
-            trimesh.boolean.union([bot_mesh, top_mesh], engine="manifold")
+            trimesh.boolean.union([bot_mesh, mid_mesh, top_mesh], engine="manifold")
         )
 
     # Translate tile onto print-bed origin (min_x=0, min_y=0, min_z=0)
@@ -682,7 +696,7 @@ def build_modular_print_package(
             "layer_height_mm": 0.2,
             "wall_loops": 3,
             "infill_pct": 20,
-            "supports": "None required for sliding_dovetail; minimal bed-only for halflap_dovetail",
+            "supports": "None required for sliding_dovetail; build-plate supports under overhanging upper lips for halflap_dovetail",
         },
         "tiles": [
             {

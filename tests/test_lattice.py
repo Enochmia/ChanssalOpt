@@ -176,4 +176,4 @@ def test_six_core_patterns_distinct() -> None:
     assert len(WALLPAPER_SIX_CORE) == 6
     assert len(set(WALLPAPER_SIX_CORE)) == 6
     groups = {p.wallpaper_group for p in WALLPAPER_SIX_CORE}
-    assert {"pmm", "p4m", "p6m"}.issubset(groups)
+    assert groups == {"pmm", "cmm", "p4m", "p6m"}

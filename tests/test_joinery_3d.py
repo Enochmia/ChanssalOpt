@@ -164,3 +164,59 @@ def test_tiny_scale_raises_clear_value_error() -> None:
     # Single tile at scale 0.10 (100 x 150 mm) on 180 mm bed is valid (1x1)
     tiles, r, c = compute_tile_grid(1.0, 1.5, printer, JoinerySpec(scale_factor=0.10))
     assert (r, c) == (1, 1) and len(tiles) == 1
+
+
+def test_halflap_dovetail_multitile_preserves_positive_z_clearance_on_middle_tiles() -> None:
+    """Middle tiles with both female west/south and male east/north seams must retain Z clearance."""
+    geom = build_lattice_geometry(
+        pattern=PatternType.JEONG_JA_SAL,
+        window_w=1.0,
+        window_h=0.6,
+        frame_w=0.04,
+        nx=4,
+        ny=3,
+        bar_w=0.018,
+    )
+    printer = PrinterSpec(bed_x_mm=180.0, bed_y_mm=180.0, bed_z_mm=180.0)
+    joinery = JoinerySpec(
+        mode=JoineryMode.HALFLAP_DOVETAIL,
+        scale_factor=0.40,  # 400 x 240 mm -> cols >= 3, rows >= 2 (guarantees middle tiles)
+        depth_mm=14.0,
+        clearance_mm=0.22,
+        dovetail_depth_mm=6.0,
+    )
+    pkg = build_modular_print_package(geom, printer=printer, joinery=joinery)
+    assert pkg.cols >= 3 and pkg.rows >= 2
+
+    half_d = 0.5 * joinery.depth_mm
+    z_clear = min(0.20, joinery.clearance_mm)
+    lip = max(0.5, 0.5 * joinery.dovetail_depth_mm - joinery.clearance_mm)
+
+    tile_map = {(tm.spec.row, tm.spec.col): tm for tm in pkg.tiles}
+    for tm in pkg.tiles:
+        assert tm.is_watertight
+        assert tm.fits_bed
+
+    for r in range(pkg.rows):
+        for c in range(pkg.cols - 1):
+            left = tile_map[(r, c)]
+            right = tile_map[(r, c + 1)]
+            assert left.spec.seams["east"] == "male"
+            assert right.spec.seams["west"] == "female"
+
+            # On bed-aligned left tile, east male tenons protrude past body east edge
+            left_body_east = (
+                (lip if left.spec.seams["west"] == "female" else 0.0)
+                + left.spec.width_mm
+            )
+            tenon_verts = left.mesh.vertices[left.mesh.vertices[:, 0] > left_body_east + 0.1]
+            # On bed-aligned right tile, west female lip occupies [0, lip]
+            lip_verts = right.mesh.vertices[right.mesh.vertices[:, 0] < lip - 0.1]
+
+            assert len(tenon_verts) > 0
+            assert len(lip_verts) > 0
+            tenon_max_z = float(tenon_verts[:, 2].max())
+            lip_min_z = float(lip_verts[:, 2].min())
+            assert tenon_max_z <= half_d - 0.5 * z_clear + 1e-3
+            assert lip_min_z >= half_d + 0.5 * z_clear - 1e-3
+            assert lip_min_z - tenon_max_z >= z_clear - 2e-3

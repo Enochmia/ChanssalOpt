@@ -140,14 +140,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--export-dir",
         type=Path,
         default=None,
-        help="Optional output directory to export SVG & DXF files for all 6 core patterns.",
+        help="Optional output directory to export SVG & DXF files for the 6 core traditional patterns.",
     )
 
     p3d = sub.add_parser(
         "print3d",
         help="Export bed-aware modular 3D-printable Korean joinery STL .zip package.",
     )
-    p3d.add_argument("--pattern", type=str, default="p6m", help="Pattern key (pmm, cmm, p4, p4m, p4m_diag, p6m, p2)")
+    pattern_choices = [p.value for p in PatternType]
+    p3d.add_argument(
+        "--pattern",
+        type=str,
+        default="p6m",
+        choices=pattern_choices,
+        help=f"Pattern key ({', '.join(pattern_choices)})",
+    )
     p3d.add_argument("--window-w", type=float, default=1.0, help="Window width in meters")
     p3d.add_argument("--window-h", type=float, default=1.5, help="Window height in meters")
     p3d.add_argument("--nx", type=int, default=4, help="Horizontal cell count")

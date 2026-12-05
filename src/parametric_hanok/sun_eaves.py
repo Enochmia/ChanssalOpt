@@ -45,6 +45,9 @@ REPRESENTATIVE_MONTH_DAYS: tuple[tuple[int, int], ...] = (
 
 COOLING_MONTHS: frozenset[int] = frozenset({6, 7, 8, 9})
 HEATING_MONTHS: frozenset[int] = frozenset({11, 12, 1, 2})
+FULL_DAY_HOURS: tuple[int, ...] = tuple(range(6, 19))  # 06:00–18:00 (captures East/West peaks)
+SOUTH_COOLING_MONTHS: frozenset[int] = frozenset({12, 1, 2, 3})
+SOUTH_HEATING_MONTHS: frozenset[int] = frozenset({5, 6, 7, 8})
 
 _AZIMUTH_SINGULARITY_EPS_DEG: float = 1e-6
 
@@ -451,11 +454,13 @@ def evaluate_annual_solar_load(
     solar_df: pd.DataFrame,
     w_cool: float = 1.0,
     w_heat: float = 0.65,
+    southern_hemisphere: bool = False,
 ) -> AnnualSolarResult:
     """Evaluate hourly 3D shading and weighted annual cooling/heating irradiance.
 
     Objective minimized by ``optimize_eaves``:
-        ``J(L_e, g) = w_cool * sum_{Jun-Sep}(I_unshaded) - w_heat * sum_{Nov-Feb}(I_unshaded)``
+        ``J(L_e, g) = w_cool * sum_{cooling}(I_unshaded) - w_heat * sum_{heating}(I_unshaded)``
+    where cooling/heating months automatically flip for Southern Hemisphere sites.
     """
     alts = solar_df["altitude_deg"].to_numpy()
     rel_azs = solar_df["rel_azimuth_deg"].to_numpy()
@@ -476,9 +481,12 @@ def evaluate_annual_solar_load(
     result_df["unshaded_fraction"] = unshaded
     result_df["unshaded_poa_direct"] = unshaded_poa
 
+    cool_months = SOUTH_COOLING_MONTHS if southern_hemisphere else COOLING_MONTHS
+    heat_months = SOUTH_HEATING_MONTHS if southern_hemisphere else HEATING_MONTHS
+
     months = result_df["month"].to_numpy()
-    cool_mask = np.isin(months, list(COOLING_MONTHS))
-    heat_mask = np.isin(months, list(HEATING_MONTHS))
+    cool_mask = np.isin(months, list(cool_months))
+    heat_mask = np.isin(months, list(heat_months))
     sunlit_mask = (alts > 0.0) & (np.abs(rel_azs) < 90.0 - _AZIMUTH_SINGULARITY_EPS_DEG)
 
     cooling_irr = float(np.sum(unshaded_poa[cool_mask]))
@@ -494,7 +502,8 @@ def evaluate_annual_solar_load(
         float(np.mean(unshaded[heat_sunlit])) if np.any(heat_sunlit) else 0.0
     )
 
-    aug_noon = result_df[(result_df["month"] == 8) & (result_df["hour"] == 12)]
+    peak_lag_month = 2 if southern_hemisphere else 8
+    aug_noon = result_df[(result_df["month"] == peak_lag_month) & (result_df["hour"] == 12)]
     aug15_noon_unshaded = (
         float(aug_noon["unshaded_fraction"].iloc[0]) if len(aug_noon) > 0 else 0.0
     )
@@ -539,6 +548,9 @@ def optimize_eaves(
     """
     eb = bounds or EavesBounds()
     scipy_bounds = [eb.projection, eb.clearance]
+    southern_hemi = lat_for_baseline < 0.0
+    cool_months = SOUTH_COOLING_MONTHS if southern_hemi else COOLING_MONTHS
+    heat_months = SOUTH_HEATING_MONTHS if southern_hemi else HEATING_MONTHS
 
     # Pre-extract numpy arrays for fast inner-loop evaluation
     alts = solar_df["altitude_deg"].to_numpy()
@@ -546,8 +558,8 @@ def optimize_eaves(
     poa_dir = solar_df["poa_direct"].to_numpy()
     months = solar_df["month"].to_numpy()
 
-    cool_idx = np.where(np.isin(months, list(COOLING_MONTHS)))[0]
-    heat_idx = np.where(np.isin(months, list(HEATING_MONTHS)))[0]
+    cool_idx = np.where(np.isin(months, list(cool_months)))[0]
+    heat_idx = np.where(np.isin(months, list(heat_months)))[0]
     active_idx = np.concatenate([cool_idx, heat_idx])
     weights = np.concatenate(
         [
@@ -588,7 +600,12 @@ def optimize_eaves(
             side_right=side_right,
         )
     baseline_eval = evaluate_annual_solar_load(
-        baseline_eaves, window, solar_df, w_cool=w_cool, w_heat=w_heat
+        baseline_eaves,
+        window,
+        solar_df,
+        w_cool=w_cool,
+        w_heat=w_heat,
+        southern_hemisphere=southern_hemi,
     )
 
     if not np.any(valid_mask):
@@ -657,7 +674,12 @@ def optimize_eaves(
         side_right=side_right,
     )
     opt_eval = evaluate_annual_solar_load(
-        opt_eaves, window, solar_df, w_cool=w_cool, w_heat=w_heat
+        opt_eaves,
+        window,
+        solar_df,
+        w_cool=w_cool,
+        w_heat=w_heat,
+        southern_hemisphere=southern_hemi,
     )
 
     return EavesOptResult(

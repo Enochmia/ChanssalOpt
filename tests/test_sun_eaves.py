@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from parametric_hanok.sun_eaves import (
+    FULL_DAY_HOURS,
     EavesBounds,
     EavesGeom,
     WindowGeom,
@@ -162,3 +163,30 @@ def test_zenith_90_and_southern_hemisphere_and_helsinki_no_nan() -> None:
     assert not hel_df["poa_direct"].isna().any()
     assert not hel_df["poa_global"].isna().any()
     assert (hel_df["poa_direct"] >= 0.0).all()
+
+
+def test_west_facade_full_day_captures_afternoon_peaks() -> None:
+    """West-facing wall (270 deg) must capture significant 16:00-18:00 direct irradiance."""
+    west_df = get_annual_solar_table(
+        SEOUL_LAT, SEOUL_LON, year=2026, wall_azimuth=270.0, hours=FULL_DAY_HOURS
+    )
+    assert len(west_df) == 12 * len(FULL_DAY_HOURS) == 156
+    late_afternoon = west_df[(west_df["month"] == 8) & (west_df["hour"].isin([16, 17, 18]))]
+    assert late_afternoon["poa_direct"].sum() > 500.0
+
+
+def test_southern_hemisphere_flips_cooling_and_heating_seasons() -> None:
+    """Southern Hemisphere site (lat < 0) evaluates Dec-Mar cooling & May-Aug heating."""
+    win = WindowGeom(width=2.0, y_sill=0.4, y_head=2.0, wall_azimuth=0.0)  # North-facing in SH
+    south_df = get_annual_solar_table(-37.5665, 144.9631, year=2026, wall_azimuth=0.0)
+    opt = optimize_eaves(
+        window=win,
+        solar_df=south_df,
+        bounds=EavesBounds(projection=(0.30, 2.50), clearance=(0.10, 0.80)),
+        lat_for_baseline=-37.5665,
+    )
+    assert opt.success
+    assert opt.evaluation.cooling_irradiance_wh_m2 > 0.0
+    assert opt.evaluation.heating_irradiance_wh_m2 > 0.0
+    assert opt.evaluation.objective_value < opt.solstice_baseline_eval.objective_value
+    assert opt.optimal_eaves.projection > opt.solstice_baseline_eaves.projection + 0.15

@@ -42,6 +42,10 @@ from parametric_hanok.sun_eaves import AnnualSolarResult, WindowGeom
 AIR_HEAT_CAPACITY_WH_M3K: float = 0.33
 # KIEAE standard leakage divisor: ACH_natural ~= ACH50 / 20
 KIEAE_ACH50_DIVISOR: float = 20.0
+# Representative days per heating/cooling season (4 months each)
+HEATING_REP_DAYS: int = 4
+COOLING_REP_DAYS: int = 4
+DEFAULT_HEATING_DELTA_T: float = 22.4
 
 
 class GlazingPresetKey(str, Enum):
@@ -127,16 +131,19 @@ class ThermalMetrics:
     """EN ISO 10077-1 thermal & eaves-coupled optical metrics for one lattice."""
 
     preset_key: GlazingPresetKey
-    u_w: float                        # Full ISO 10077-1 U_w [W/(m^2*K)]
-    u_w_area_only: float              # Naive area-weighted U_w (without l_g*psi)
-    thermal_bridge_delta_u: float     # (l_g * psi) / A_tot [W/(m^2*K)]
-    aperture_ratio: float             # A_g / A_tot
-    wood_ratio: float                 # A_f / A_tot
-    effective_vlt: float              # (A_g / A_tot) * VLT * S_avg
-    effective_shgc: float             # (A_g / A_tot) * SHGC * S_avg
-    winter_solar_gain_wh: float       # Coupled winter transmitted solar gain [Wh]
-    summer_solar_gain_wh: float       # Coupled summer transmitted solar gain [Wh]
-    l_g: float                        # Wood-glazing boundary perimeter [m]
+    u_w: float                                # Full ISO 10077-1 U_w [W/(m^2*K)]
+    u_w_area_only: float                      # Naive area-weighted U_w (without l_g*psi)
+    thermal_bridge_delta_u: float             # (l_g * psi) / A_tot [W/(m^2*K)]
+    aperture_ratio: float                     # A_g / A_tot
+    wood_ratio: float                         # A_f / A_tot
+    effective_vlt: float                      # (A_g / A_tot) * VLT * S_avg
+    effective_shgc: float                     # (A_g / A_tot) * SHGC * S_avg
+    winter_solar_gain_wh: float               # Coupled winter transmitted solar gain [Wh]
+    summer_solar_gain_wh: float               # Coupled summer transmitted solar gain [Wh]
+    l_g: float                                # Wood-glazing boundary perimeter [m]
+    winter_solar_gain_daily_wh_m2: float = 0.0
+    summer_solar_gain_daily_wh_m2: float = 0.0
+    net_daily_thermal_load_wh_m2: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -154,6 +161,8 @@ class ParetoCandidate:
     l_g: float
     winter_solar_gain_wh: float
     is_pareto_optimal: bool = False
+    summer_solar_gain_wh: float = 0.0
+    net_daily_thermal_load_wh_m2: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -171,16 +180,21 @@ def calculate_iso10077_uw(
     geom: LatticeGeometryResult,
     preset: GlazingPreset | GlazingPresetKey | str,
     shading: Optional[AnnualSolarResult] = None,
+    *,
+    delta_t_heating: float = DEFAULT_HEATING_DELTA_T,
+    w_cool_penalty: float = 1.0,
+    w_heat_benefit: float = 0.65,
 ) -> ThermalMetrics:
-    """Compute EN ISO 10077-1 window transmittance ``U_w`` and eaves-coupled daylight.
+    """Compute EN ISO 10077-1 window transmittance ``U_w`` and eaves-coupled metrics.
 
     Formula:
         ``U_w = (A_g * U_g + A_f * U_f + l_g * psi) / (A_g + A_f)``
 
     If ``shading`` (from ``sun_eaves.evaluate_annual_solar_load``) is supplied,
     couples macro hourly unshaded fraction ``S_avg`` directly into effective
-    visible light transmittance ``tau_eff = (A_g / A_tot) * VLT * S_avg`` and
-    winter/summer transmitted solar gains.
+    visible light transmittance ``tau_eff = (A_g / A_tot) * VLT * S_avg``,
+    winter/summer transmitted solar gains, and eaves-coupled net daily thermal
+    load ``Q_net`` (Wh/m^2/day).
     """
     p = preset if isinstance(preset, GlazingPreset) else get_glazing_preset(preset)
 
@@ -194,15 +208,28 @@ def calculate_iso10077_uw(
 
     aperture_ratio = geom.A_g / a_total
     wood_ratio = geom.A_f / a_total
+    winter_cond_daily_wh_m2 = u_w * delta_t_heating * 24.0
 
     if shading is not None:
         s_winter = float(np.clip(shading.mean_winter_unshaded, 0.0, 1.0))
         winter_gain = geom.A_g * p.shgc * shading.heating_irradiance_wh_m2
         summer_gain = geom.A_g * p.shgc * shading.cooling_irradiance_wh_m2
+        i_heat_day = shading.heating_irradiance_wh_m2 / float(HEATING_REP_DAYS)
+        i_cool_day = shading.cooling_irradiance_wh_m2 / float(COOLING_REP_DAYS)
+        winter_gain_daily_wh_m2 = aperture_ratio * p.shgc * i_heat_day
+        summer_gain_daily_wh_m2 = aperture_ratio * p.shgc * i_cool_day
     else:
         s_winter = 1.0
         winter_gain = 0.0
         summer_gain = 0.0
+        winter_gain_daily_wh_m2 = 0.0
+        summer_gain_daily_wh_m2 = 0.0
+
+    net_daily_load = (
+        winter_cond_daily_wh_m2
+        - w_heat_benefit * winter_gain_daily_wh_m2
+        + w_cool_penalty * summer_gain_daily_wh_m2
+    )
 
     effective_vlt = aperture_ratio * p.vlt * s_winter
     effective_shgc = aperture_ratio * p.shgc * s_winter
@@ -219,6 +246,9 @@ def calculate_iso10077_uw(
         winter_solar_gain_wh=float(winter_gain),
         summer_solar_gain_wh=float(summer_gain),
         l_g=float(geom.l_g),
+        winter_solar_gain_daily_wh_m2=float(winter_gain_daily_wh_m2),
+        summer_solar_gain_daily_wh_m2=float(summer_gain_daily_wh_m2),
+        net_daily_thermal_load_wh_m2=float(net_daily_load),
     )
 
 
@@ -270,18 +300,28 @@ def compute_infiltration_comparison(
 def extract_pareto_front(
     candidates: Sequence[ParetoCandidate],
     tol: float = 1e-9,
+    objective_mode: str = "u_w",
 ) -> list[ParetoCandidate]:
-    """Return non-dominated Pareto-optimal points (minimize U_w, maximize effective_vlt).
+    """Return non-dominated Pareto-optimal points (minimize thermal metric, maximize VLT).
 
-    A candidate ``b`` dominates ``a`` iff ``b.u_w <= a.u_w`` and
-    ``b.effective_vlt >= a.effective_vlt``, with strict inequality in at least
-    one objective. Output is sorted by ascending ``u_w``.
+    Parameters
+    ----------
+    objective_mode:
+        ``"u_w"`` minimizes EN ISO 10077-1 ``U_w``; ``"coupled_net_load"``
+        minimizes eaves-coupled daily net thermal load ``net_daily_thermal_load_wh_m2``.
     """
+    if objective_mode not in ("u_w", "coupled_net_load"):
+        raise ValueError(
+            f"objective_mode must be 'u_w' or 'coupled_net_load', got {objective_mode!r}"
+        )
     if not candidates:
         return []
 
-    # Sort by ascending U_w, then descending effective_vlt
-    ordered = sorted(candidates, key=lambda c: (c.u_w, -c.effective_vlt))
+    def _primary(c: ParetoCandidate) -> float:
+        return c.u_w if objective_mode == "u_w" else c.net_daily_thermal_load_wh_m2
+
+    # Sort by ascending primary thermal objective, then descending effective_vlt
+    ordered = sorted(candidates, key=lambda c: (_primary(c), -c.effective_vlt))
     front: list[ParetoCandidate] = []
     best_vlt = -float("inf")
 
@@ -300,6 +340,8 @@ def extract_pareto_front(
                     l_g=cand.l_g,
                     winter_solar_gain_wh=cand.winter_solar_gain_wh,
                     is_pareto_optimal=True,
+                    summer_solar_gain_wh=cand.summer_solar_gain_wh,
+                    net_daily_thermal_load_wh_m2=cand.net_daily_thermal_load_wh_m2,
                 )
             )
             best_vlt = cand.effective_vlt
@@ -316,14 +358,23 @@ def compute_pattern_pareto_front(
     nx_values: Optional[Sequence[int]] = None,
     ny_values: Optional[Sequence[int]] = None,
     bar_w_values: Sequence[float] = (0.012, 0.016, 0.020, 0.026, 0.032),
+    objective_mode: str = "u_w",
+    delta_t_heating: float = DEFAULT_HEATING_DELTA_T,
+    w_cool_penalty: float = 1.0,
+    w_heat_benefit: float = 0.65,
 ) -> ParetoFrontResult:
     """Run hybrid discrete–continuous Pareto sweep over ``(nx, ny, bar_w)``.
 
     Avoids gradient-based ``SLSQP`` silent failure on integer step-function
     tilings and prevents linear Bang-Bang extreme solutions by enforcing
     structural stiffness bounds ``w in [w_min, w_max]`` (e.g. 12–32 mm) and
-    computing the exact multi-objective Pareto front (``U_w`` vs ``effective_vlt``).
+    computing the exact multi-objective Pareto front (``U_w`` or eaves-coupled
+    net thermal load vs ``effective_vlt``).
     """
+    if objective_mode not in ("u_w", "coupled_net_load"):
+        raise ValueError(
+            f"objective_mode must be 'u_w' or 'coupled_net_load', got {objective_mode!r}"
+        )
     pat = PatternType(pattern) if isinstance(pattern, str) else pattern
     p = preset if isinstance(preset, GlazingPreset) else get_glazing_preset(preset)
 
@@ -363,7 +414,14 @@ def compute_pattern_pareto_front(
                 )
                 if not geom.is_connected or geom.A_g <= 0.0:
                     continue
-                metrics = calculate_iso10077_uw(geom, p, shading=shading)
+                metrics = calculate_iso10077_uw(
+                    geom,
+                    p,
+                    shading=shading,
+                    delta_t_heating=delta_t_heating,
+                    w_cool_penalty=w_cool_penalty,
+                    w_heat_benefit=w_heat_benefit,
+                )
                 all_cands.append(
                     ParetoCandidate(
                         pattern=pat,
@@ -377,10 +435,12 @@ def compute_pattern_pareto_front(
                         l_g=metrics.l_g,
                         winter_solar_gain_wh=metrics.winter_solar_gain_wh,
                         is_pareto_optimal=False,
+                        summer_solar_gain_wh=metrics.summer_solar_gain_wh,
+                        net_daily_thermal_load_wh_m2=metrics.net_daily_thermal_load_wh_m2,
                     )
                 )
 
-    front = extract_pareto_front(all_cands)
+    front = extract_pareto_front(all_cands, objective_mode=objective_mode)
     front_keys = {(c.nx, c.ny, c.bar_w) for c in front}
 
     annotated = tuple(
@@ -396,6 +456,8 @@ def compute_pattern_pareto_front(
             l_g=c.l_g,
             winter_solar_gain_wh=c.winter_solar_gain_wh,
             is_pareto_optimal=((c.nx, c.ny, c.bar_w) in front_keys),
+            summer_solar_gain_wh=c.summer_solar_gain_wh,
+            net_daily_thermal_load_wh_m2=c.net_daily_thermal_load_wh_m2,
         )
         for c in all_cands
     )
@@ -413,6 +475,8 @@ def compute_pattern_pareto_front(
                 "wood_ratio": c.wood_ratio,
                 "l_g_m": c.l_g,
                 "winter_solar_gain_wh": c.winter_solar_gain_wh,
+                "summer_solar_gain_wh": c.summer_solar_gain_wh,
+                "net_daily_thermal_load_wh_m2": c.net_daily_thermal_load_wh_m2,
                 "is_pareto_optimal": c.is_pareto_optimal,
             }
             for c in annotated
@@ -441,16 +505,25 @@ def solve_mixed_integer_de(
     vlt_weight: float = 0.5,
     seed: int = 42,
     maxiter: int = 25,
+    objective_mode: str = "u_w",
+    delta_t_heating: float = DEFAULT_HEATING_DELTA_T,
+    w_cool_penalty: float = 1.0,
+    w_heat_benefit: float = 0.65,
 ) -> ParetoCandidate:
     """Mixed-integer scalarized search using SciPy ``differential_evolution``.
 
     Uses ``integrality=[True, True, False]`` for ``(nx, ny, bar_w)`` so integer
     tiling counts are handled natively without finite-difference gradient failure.
     """
+    if objective_mode not in ("u_w", "coupled_net_load"):
+        raise ValueError(
+            f"objective_mode must be 'u_w' or 'coupled_net_load', got {objective_mode!r}"
+        )
     pat = PatternType(pattern) if isinstance(pattern, str) else pattern
     p = preset if isinstance(preset, GlazingPreset) else get_glazing_preset(preset)
 
     u_ref = max(p.u_f, p.u_g)
+    load_ref = max(p.u_f, p.u_g) * max(delta_t_heating, 1.0) * 24.0
     vlt_ref = max(p.vlt, 1e-6)
 
     def _obj(x: np.ndarray) -> float:
@@ -468,7 +541,19 @@ def solve_mixed_integer_de(
         )
         if not geom.is_connected or geom.A_g <= 0.0:
             return 1e6
-        m = calculate_iso10077_uw(geom, p, shading=shading)
+        m = calculate_iso10077_uw(
+            geom,
+            p,
+            shading=shading,
+            delta_t_heating=delta_t_heating,
+            w_cool_penalty=w_cool_penalty,
+            w_heat_benefit=w_heat_benefit,
+        )
+        if objective_mode == "coupled_net_load":
+            return float(
+                u_w_weight * (m.net_daily_thermal_load_wh_m2 / load_ref)
+                - vlt_weight * (m.effective_vlt / vlt_ref)
+            )
         return float(u_w_weight * (m.u_w / u_ref) - vlt_weight * (m.effective_vlt / vlt_ref))
 
     res = differential_evolution(
@@ -498,7 +583,14 @@ def solve_mixed_integer_de(
             f"No feasible connected lattice design found for {pat.value} within bounds "
             f"nx={nx_bounds}, ny={ny_bounds}, bar_w={bar_w_bounds}"
         )
-    m = calculate_iso10077_uw(geom, p, shading=shading)
+    m = calculate_iso10077_uw(
+        geom,
+        p,
+        shading=shading,
+        delta_t_heating=delta_t_heating,
+        w_cool_penalty=w_cool_penalty,
+        w_heat_benefit=w_heat_benefit,
+    )
     return ParetoCandidate(
         pattern=pat,
         nx=best_nx,
@@ -511,6 +603,8 @@ def solve_mixed_integer_de(
         l_g=m.l_g,
         winter_solar_gain_wh=m.winter_solar_gain_wh,
         is_pareto_optimal=True,
+        summer_solar_gain_wh=m.summer_solar_gain_wh,
+        net_daily_thermal_load_wh_m2=m.net_daily_thermal_load_wh_m2,
     )
 
 

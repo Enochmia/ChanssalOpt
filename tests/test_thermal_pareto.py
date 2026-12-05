@@ -146,3 +146,62 @@ def test_infiltration_zero_delta_t_returns_zero_ratio() -> None:
     )
     assert (df["infiltration_to_conduction_ratio"] == 0.0).all()
     assert (df["infiltration_share_pct"] == 0.0).all()
+
+
+def test_coupled_net_load_pareto_responds_to_eaves_shading() -> None:
+    """Eaves shading must actively shift coupled net thermal load and Pareto fronts."""
+    win = WindowGeom(width=1.0, y_sill=0.4, y_head=1.9, wall_azimuth=180.0)
+    solar_df = get_annual_solar_table(37.5665, 126.9780, year=2026)
+
+    # Shallow eaves admits heavy summer cooling penalty; deep eaves blocks summer sun
+    shallow_eval = evaluate_annual_solar_load(EavesGeom(projection=0.35, clearance=0.3), win, solar_df)
+    deep_eval = evaluate_annual_solar_load(EavesGeom(projection=1.35, clearance=0.3), win, solar_df)
+
+    shallow_res = compute_pattern_pareto_front(
+        pattern=PatternType.TTI_SAL,
+        window=win,
+        preset=GlazingPresetKey.SHIN_HANOK_LOWE,
+        shading=shallow_eval,
+        nx_values=(3, 4),
+        ny_values=(4, 6),
+        bar_w_values=(0.012, 0.022, 0.032),
+        objective_mode="coupled_net_load",
+        w_cool_penalty=1.5,
+    )
+    deep_res = compute_pattern_pareto_front(
+        pattern=PatternType.TTI_SAL,
+        window=win,
+        preset=GlazingPresetKey.SHIN_HANOK_LOWE,
+        shading=deep_eval,
+        nx_values=(3, 4),
+        ny_values=(4, 6),
+        bar_w_values=(0.012, 0.022, 0.032),
+        objective_mode="coupled_net_load",
+        w_cool_penalty=1.5,
+    )
+
+    # Shallow eaves creates a summer-penalty vs VLT trade-off (multiple Pareto points)
+    assert len(shallow_res.pareto_front) >= 2
+    assert (
+        shallow_res.summary_df["net_daily_thermal_load_wh_m2"].mean()
+        > deep_res.summary_df["net_daily_thermal_load_wh_m2"].mean()
+    )
+
+
+def test_mixed_integer_de_coupled_net_load_mode() -> None:
+    win = WindowGeom(width=1.0, y_sill=0.4, y_head=1.9, wall_azimuth=180.0)
+    solar_df = get_annual_solar_table(37.5665, 126.9780, year=2026)
+    shading = evaluate_annual_solar_load(EavesGeom(projection=1.05, clearance=0.3), win, solar_df)
+    best = solve_mixed_integer_de(
+        pattern=PatternType.JEONG_JA_SAL,
+        window=win,
+        preset=GlazingPresetKey.HANJI_1PLY,
+        shading=shading,
+        nx_bounds=(2, 5),
+        ny_bounds=(3, 6),
+        bar_w_bounds=(0.012, 0.030),
+        maxiter=5,
+        objective_mode="coupled_net_load",
+    )
+    assert best.net_daily_thermal_load_wh_m2 > 0.0
+    assert best.summer_solar_gain_wh > 0.0

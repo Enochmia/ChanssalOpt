@@ -77,3 +77,40 @@ def test_run_benchmark_markdown_structure() -> None:
     assert "| 2-Day Solstice Baseline |" in md
     assert "| Annual VSA/3D Optimal |" in md
     assert "`p6m`" in md
+
+
+def test_cli_print3d_and_invalid_pattern_guard(tmp_path: Path) -> None:
+    """Reject unsupported --pattern keys (e.g. p2) cleanly via argparse and verify print3d ZIP export."""
+    import pytest
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli_main(["print3d", "--pattern", "p2", "--out", str(tmp_path / "bad.zip")])
+    assert exc_info.value.code == 2
+
+    pytest.importorskip("trimesh")
+    pytest.importorskip("mapbox_earcut")
+    pytest.importorskip("manifold3d")
+
+    out_zip = tmp_path / "p6m_tiles.zip"
+    rc = cli_main(
+        [
+            "print3d",
+            "--pattern",
+            "p6m",
+            "--scale",
+            "0.25",
+            "--out",
+            str(out_zip),
+        ]
+    )
+    assert rc == 0
+    assert out_zip.exists() and out_zip.stat().st_size > 500
+
+
+def test_streamlit_app_smoke() -> None:
+    """Verify app.py initializes cleanly without runtime exceptions."""
+    import pytest
+
+    app_testing = pytest.importorskip("streamlit.testing.v1")
+    at = app_testing.AppTest.from_file("app.py").run(timeout=30)
+    assert not at.exception

@@ -2,11 +2,12 @@
 
 Follows the Pure Generator, Thin UI discipline:
 - Zero domain physics math is implemented here; all calculations delegate to
-  ``src/parametric_hanok/{sun_eaves,lattice_symmetry,thermal_pareto,exporter}.py``.
+  ``src/parametric_hanok/{sun_eaves,lattice_symmetry,thermal_pareto,exporter,joinery_3d}.py``.
 - Heavy pure-domain calls are memoized via ``@st.cache_data``.
-- Macro Eaves and Micro Lattice/Pareto panels are isolated inside separate
-  ``@st.fragment`` blocks so dragging a lattice slider never recomputes annual
-  solar integrals.
+- Macro Eaves and Micro Workspace panels are isolated inside separate
+  ``@st.fragment`` blocks so dragging a lattice or infiltration slider never
+  recomputes annual solar integrals, while keeping View 2, View 3, and View 4
+  synchronized.
 - Multi-pattern Pareto sweeps execute strictly behind an explicit ``st.form``
   submit button to prevent rerun freezing.
 
@@ -24,12 +25,12 @@ import streamlit as st
 
 from parametric_hanok.exporter import export_dxf_bytes, render_svg_string
 from parametric_hanok.lattice_symmetry import (
-    WALLPAPER_SIX_CORE,
     LatticeGeometryResult,
     PatternType,
     build_lattice_geometry,
 )
 from parametric_hanok.sun_eaves import (
+    FULL_DAY_HOURS,
     AnnualSolarResult,
     EavesBounds,
     EavesGeom,
@@ -42,10 +43,12 @@ from parametric_hanok.sun_eaves import (
 from parametric_hanok.thermal_pareto import (
     GLAZING_PRESETS,
     GlazingPresetKey,
+    ParetoCandidate,
     ParetoFrontResult,
     calculate_iso10077_uw,
     compute_infiltration_comparison,
     compute_pattern_pareto_front,
+    solve_mixed_integer_de,
 )
 
 # ---------------------------------------------------------------------------
@@ -96,8 +99,20 @@ PATTERN_DEFAULT_CELLS: dict[PatternType, tuple[int, int, int, int]] = {
 
 
 @st.cache_data(show_spinner=False)
-def _cached_solar_table(lat: float, lon: float, wall_azimuth: float):
-    return get_annual_solar_table(lat=lat, lon=lon, year=2026, wall_azimuth=wall_azimuth)
+def _cached_solar_table(
+    lat: float,
+    lon: float,
+    wall_azimuth: float,
+    use_full_day: bool = True,
+):
+    hours = FULL_DAY_HOURS if use_full_day else (9, 10, 11, 12, 13, 14, 15)
+    return get_annual_solar_table(
+        lat=lat,
+        lon=lon,
+        year=2026,
+        wall_azimuth=wall_azimuth,
+        hours=hours,
+    )
 
 
 @st.cache_data(show_spinner=False)
@@ -111,9 +126,10 @@ def _cached_eaves_opt(
     side_ext: float,
     w_cool: float,
     w_heat: float,
+    use_full_day: bool = True,
 ) -> EavesOptResult:
     win = WindowGeom(width=win_w, y_sill=y_sill, y_head=y_head, wall_azimuth=wall_az)
-    solar_df = _cached_solar_table(lat, lon, wall_az)
+    solar_df = _cached_solar_table(lat, lon, wall_az, use_full_day=use_full_day)
     return optimize_eaves(
         window=win,
         solar_df=solar_df,
@@ -147,6 +163,25 @@ def _cached_lattice(
     )
 
 
+def _shading_proxy(
+    mean_winter_unshaded: float,
+    heating_irr: float,
+    cooling_irr: float,
+) -> AnnualSolarResult:
+    import pandas as pd
+
+    return AnnualSolarResult(
+        hourly_df=pd.DataFrame(),
+        monthly_summary=pd.DataFrame(),
+        cooling_irradiance_wh_m2=cooling_irr,
+        heating_irradiance_wh_m2=heating_irr,
+        objective_value=0.0,
+        mean_summer_unshaded=0.0,
+        mean_winter_unshaded=mean_winter_unshaded,
+        aug15_noon_unshaded=0.0,
+    )
+
+
 @st.cache_data(show_spinner=False)
 def _cached_pareto(
     pattern_val: str,
@@ -159,20 +194,11 @@ def _cached_pareto(
     heating_irr: float,
     cooling_irr: float,
     frame_w: float,
+    objective_mode: str,
+    w_cool: float,
+    w_heat: float,
 ) -> ParetoFrontResult:
-    # Build lightweight shading proxy carrying the macro coupling scalars
-    import pandas as pd
-
-    shading = AnnualSolarResult(
-        hourly_df=pd.DataFrame(),
-        monthly_summary=pd.DataFrame(),
-        cooling_irradiance_wh_m2=cooling_irr,
-        heating_irradiance_wh_m2=heating_irr,
-        objective_value=0.0,
-        mean_summer_unshaded=0.0,
-        mean_winter_unshaded=mean_winter_unshaded,
-        aug15_noon_unshaded=0.0,
-    )
+    shading = _shading_proxy(mean_winter_unshaded, heating_irr, cooling_irr)
     win = WindowGeom(width=win_w, y_sill=y_sill, y_head=y_head, wall_azimuth=wall_az)
     return compute_pattern_pareto_front(
         pattern=PatternType(pattern_val),
@@ -180,6 +206,53 @@ def _cached_pareto(
         preset=GlazingPresetKey(preset_val),
         shading=shading,
         frame_w=frame_w,
+        objective_mode=objective_mode,
+        w_cool_penalty=w_cool,
+        w_heat_benefit=w_heat,
+    )
+
+
+@st.cache_data(show_spinner=False)
+def _cached_de_opt(
+    pattern_val: str,
+    win_w: float,
+    y_sill: float,
+    y_head: float,
+    wall_az: float,
+    preset_val: str,
+    mean_winter_unshaded: float,
+    heating_irr: float,
+    cooling_irr: float,
+    frame_w: float,
+    objective_mode: str,
+    w_cool: float,
+    w_heat: float,
+) -> ParetoCandidate:
+    pat = PatternType(pattern_val)
+    if pat is PatternType.WAN_JA_SAL:
+        nx_bounds, ny_bounds = (1, 2), (1, 4)
+    elif pat in (PatternType.A_JA_SAL, PatternType.SUTDAE_SAL):
+        nx_bounds, ny_bounds = (1, 3), (1, 4)
+    elif pat is PatternType.YONG_JA_SAL:
+        nx_bounds, ny_bounds = (2, 4), (2, 5)
+    else:
+        nx_bounds, ny_bounds = (2, 6), (3, 8)
+
+    shading = _shading_proxy(mean_winter_unshaded, heating_irr, cooling_irr)
+    win = WindowGeom(width=win_w, y_sill=y_sill, y_head=y_head, wall_azimuth=wall_az)
+    return solve_mixed_integer_de(
+        pattern=pat,
+        window=win,
+        preset=GlazingPresetKey(preset_val),
+        shading=shading,
+        frame_w=frame_w,
+        nx_bounds=nx_bounds,
+        ny_bounds=ny_bounds,
+        bar_w_bounds=(0.012, 0.032),
+        maxiter=12,
+        objective_mode=objective_mode,
+        w_cool_penalty=w_cool,
+        w_heat_benefit=w_heat,
     )
 
 
@@ -280,6 +353,7 @@ def _build_eaves_cross_section_fig(
 def _build_monthly_solar_fig(
     opt_eval: AnnualSolarResult,
     base_eval: AnnualSolarResult,
+    hours_label: str = "06:00–18:00",
 ) -> go.Figure:
     months = opt_eval.monthly_summary["month"]
     fig = go.Figure()
@@ -300,7 +374,7 @@ def _build_monthly_solar_fig(
         )
     )
     fig.update_layout(
-        title="Monthly Unshaded Direct POA Irradiance (09:00–15:00)",
+        title=f"Monthly Unshaded Direct POA Irradiance ({hours_label})",
         xaxis_title="Month",
         yaxis_title="Direct POA Irradiance (Wh/m²·day)",
         barmode="group",
@@ -329,16 +403,29 @@ def render_macro_eaves_panel(
     w_cool: float,
     w_heat: float,
     pitch_deg: float,
+    use_full_day: bool,
 ) -> None:
     """View 1: Macro Annual VSA & 3D Finite-Width Eaves Shading Panel."""
     st.subheader("1. Macro Solar Eaves Optimization (Annual VSA + 3D Side-Spilling)")
     opt_res = _cached_eaves_opt(
-        lat, lon, win_w, y_sill, y_head, wall_az, side_ext, w_cool, w_heat
+        lat,
+        lon,
+        win_w,
+        y_sill,
+        y_head,
+        wall_az,
+        side_ext,
+        w_cool,
+        w_heat,
+        use_full_day=use_full_day,
     )
 
-    # Store active macro coupling state for the micro thermal/Pareto fragment
+    # Store active macro coupling state for the unified micro workspace fragment
     st.session_state["active_eaves_eval"] = opt_res.evaluation
     st.session_state["active_eaves"] = opt_res.optimal_eaves
+
+    peak_label = "Feb 15 Noon Exposure" if lat < 0.0 else "Aug 15 Noon Exposure"
+    hours_label = "06:00–18:00" if use_full_day else "09:00–15:00"
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric(
@@ -348,7 +435,7 @@ def render_macro_eaves_panel(
     )
     c2.metric("Optimal Clearance g", f"{opt_res.optimal_eaves.clearance:.2f} m")
     c3.metric(
-        "Aug 15 Noon Exposure",
+        peak_label,
         f"{opt_res.evaluation.aug15_noon_unshaded * 100:.1f}%",
         delta=f"{(opt_res.evaluation.aug15_noon_unshaded - opt_res.solstice_baseline_eval.aug15_noon_unshaded) * 100:+.1f}%",
         delta_color="inverse",
@@ -369,7 +456,9 @@ def render_macro_eaves_panel(
         )
     with col_r:
         st.plotly_chart(
-            _build_monthly_solar_fig(opt_res.evaluation, opt_res.solstice_baseline_eval),
+            _build_monthly_solar_fig(
+                opt_res.evaluation, opt_res.solstice_baseline_eval, hours_label=hours_label
+            ),
             use_container_width=True,
         )
 
@@ -383,17 +472,29 @@ def render_macro_eaves_panel(
 
 
 @st.fragment
-def render_lattice_and_cad_panel(
+def render_micro_workspace_panel(
     win_w: float,
     y_sill: float,
     y_head: float,
+    wall_az: float,
     preset_key: GlazingPresetKey,
+    w_cool: float,
+    w_heat: float,
+    active_eval: AnnualSolarResult | None,
 ) -> None:
-    """View 2: Korean Traditional Lattice (전통 창살) & CAD / 3D Print Export."""
+    """Unified Micro Fragment: View 2 (Lattice/CAD/STL) + View 3 (Pareto) + View 4 (Infiltration).
+
+    Keeping Views 2–4 inside one ``@st.fragment`` isolates annual solar
+    integration in View 1 from lattice/infiltration slider drags while
+    guaranteeing View 3 (Pareto) and View 4 (Infiltration) always read live
+    ``frame_w`` and ``U_w`` without cross-fragment stale state.
+    """
     win_h = y_head - y_sill
     preset = GLAZING_PRESETS[preset_key]
-    active_eval: AnnualSolarResult | None = st.session_state.get("active_eaves_eval")
 
+    # ------------------------------------------------------------------
+    # View 2: Korean Traditional Lattice & CAD / 3D Print Export
+    # ------------------------------------------------------------------
     st.subheader("2. Korean Traditional Lattice (전통 창살) & CAD Export")
     ctrl_col, view_col = st.columns([1, 1.3])
 
@@ -435,11 +536,13 @@ def render_lattice_and_cad_panel(
         ny,
         bar_w_mm / 1000.0,
     )
-    metrics = calculate_iso10077_uw(geom, preset, shading=active_eval)
-
-    # Share active lattice U_w and frame_w with isolated View 3 & View 4 fragments
-    st.session_state["active_frame_w_mm"] = frame_w_mm
-    st.session_state["active_lattice_uw"] = metrics.u_w
+    metrics = calculate_iso10077_uw(
+        geom,
+        preset,
+        shading=active_eval,
+        w_cool_penalty=w_cool,
+        w_heat_benefit=w_heat,
+    )
 
     with view_col:
         svg_str = render_svg_string(geom, show_centerlines=show_cl, laser_cut_mode=laser_mode)
@@ -456,6 +559,11 @@ def render_lattice_and_cad_panel(
         m2.metric("Perimeter l_g", f"{geom.l_g:.2f} m")
         m3.metric("Wood Ratio", f"{geom.wood_ratio * 100:.1f}%")
         m4.metric("Effective VLT", f"{metrics.effective_vlt * 100:.1f}%")
+
+        cm1, cm2, cm3 = st.columns(3)
+        cm1.metric("Winter Solar Gain", f"{metrics.winter_solar_gain_daily_wh_m2:.0f} Wh/m²·d")
+        cm2.metric("Summer Solar Gain", f"{metrics.summer_solar_gain_daily_wh_m2:.0f} Wh/m²·d")
+        cm3.metric("Coupled Net Load Q_net", f"{metrics.net_daily_thermal_load_wh_m2:.0f} Wh/m²·d")
 
         dl1, dl2 = st.columns(2)
         dl1.download_button(
@@ -516,6 +624,23 @@ def render_lattice_and_cad_panel(
                 clearance_mm = pc3.slider("FDM Fit Clearance (mm)", min_value=0.10, max_value=0.40, value=0.22, step=0.02)
                 gen_stl = st.form_submit_button("Generate Watertight Modular STL (.zip)")
 
+            current_3d_key = (
+                selected_pattern.value,
+                round(win_w, 4),
+                round(win_h, 4),
+                int(frame_w_mm),
+                int(nx),
+                int(ny),
+                int(bar_w_mm),
+                round(float(bed_x), 2),
+                round(float(bed_y), 2),
+                round(float(bed_z), 2),
+                j_mode.value,
+                round(float(scale_3d), 3),
+                round(float(depth_mm), 2),
+                round(float(clearance_mm), 3),
+            )
+
             if gen_stl:
                 try:
                     pkg = build_modular_print_package(
@@ -529,6 +654,7 @@ def render_lattice_and_cad_panel(
                         ),
                     )
                     st.session_state["print3d_pkg"] = {
+                        "config_key": current_3d_key,
                         "tile_count": len(pkg.tiles),
                         "rows": pkg.rows,
                         "cols": pkg.cols,
@@ -542,18 +668,26 @@ def render_lattice_and_cad_panel(
 
             saved_pkg = st.session_state.get("print3d_pkg")
             if saved_pkg:
-                st.success(
-                    f"Generated **{saved_pkg['tile_count']} modular STL tiles** "
-                    f"({saved_pkg['rows']}×{saved_pkg['cols']} grid) — "
-                    f"Watertight: **{saved_pkg['all_watertight']}**, "
-                    f"All fit bed: **{saved_pkg['all_fit_bed']}**"
-                )
+                is_fresh_pkg = saved_pkg.get("config_key") == current_3d_key
+                if is_fresh_pkg:
+                    st.success(
+                        f"Generated **{saved_pkg['tile_count']} modular STL tiles** "
+                        f"({saved_pkg['rows']}×{saved_pkg['cols']} grid) — "
+                        f"Watertight: **{saved_pkg['all_watertight']}**, "
+                        f"All fit bed: **{saved_pkg['all_fit_bed']}**"
+                    )
+                else:
+                    st.warning(
+                        "Lattice or 3D print parameters changed since the last STL build. "
+                        "Click **Generate Watertight Modular STL (.zip)** to rebuild matching tiles before downloading."
+                    )
                 st.download_button(
                     label=f"Download {saved_pkg['tile_count']} Modular STL Tiles (.zip + manifest)",
                     data=saved_pkg["zip_bytes"],
                     file_name=saved_pkg["filename"],
                     mime="application/zip",
                     use_container_width=True,
+                    disabled=not is_fresh_pkg,
                 )
         except ImportError:
             st.info(
@@ -561,26 +695,35 @@ def render_lattice_and_cad_panel(
                 "(`pip install -e '.[print3d]'`: `trimesh`, `mapbox-earcut`, `manifold3d`)."
             )
 
+    st.divider()
 
-@st.fragment
-def render_pareto_panel(
-    win_w: float,
-    y_sill: float,
-    y_head: float,
-    wall_az: float,
-    preset_key: GlazingPresetKey,
-) -> None:
-    """View 3: Multi-Pattern Hybrid Discrete–Continuous Pareto Front (isolated fragment)."""
-    preset = GLAZING_PRESETS[preset_key]
-    active_eval: AnnualSolarResult | None = st.session_state.get("active_eaves_eval")
-    frame_w_mm: float = float(st.session_state.get("active_frame_w_mm", 40.0))
-
+    # ------------------------------------------------------------------
+    # View 3: Multi-Pattern Hybrid Discrete–Continuous Pareto Front
+    # ------------------------------------------------------------------
     st.subheader("3. Multi-Pattern Hybrid Discrete–Continuous Pareto Front")
     st.caption(
         f"Active Glazing Preset: **{preset.name_en} ({preset.name_ko})** — "
         f"U_f={preset.u_f:.2f}, U_g={preset.u_g:.2f} W/(m²·K), ψ={preset.psi:.2f} W/(m·K)"
         + (" — **Thermal Inversion Active (U_g < U_f)**" if preset.has_thermal_inversion else "")
     )
+
+    obj_labels = {
+        "coupled_net_load": "Eaves-Coupled Net Thermal Load Q_net (Wh/m²·d) vs. Effective VLT",
+        "u_w": "EN ISO 10077-1 U_w (W/m²·K) vs. Effective VLT",
+    }
+    objective_mode = st.selectbox(
+        "Pareto Primary Thermal Objective",
+        options=["coupled_net_load", "u_w"],
+        format_func=lambda k: obj_labels[k],
+        index=0,
+    )
+    if objective_mode == "u_w" and preset.has_thermal_inversion:
+        st.info(
+            "Thermal Inversion Note (U_g = 1.10 < U_f = 2.82 W/m²·K): Under U_w-only ranking, "
+            "thinner/fewer bars reduce both U_w and wood blockage simultaneously, collapsing the front "
+            "toward the minimum-wood corner. Switch to **Eaves-Coupled Net Thermal Load** to observe "
+            "the summer cooling vs. winter daylight trade-off."
+        )
 
     with st.form("pareto_form"):
         selected_patterns = st.multiselect(
@@ -589,65 +732,154 @@ def render_pareto_panel(
             default=[PatternType.TTI_SAL, PatternType.A_JA_SAL, PatternType.JEONG_JA_SAL, PatternType.GWIGAP_SAL],
             format_func=lambda p: PATTERN_LABELS[p],
         )
+        show_de_opt = st.checkbox(
+            "Overlay Mixed-Integer Differential Evolution Optimal Point (★)",
+            value=False,
+        )
         run_pareto = st.form_submit_button("Run Multi-Pattern Pareto Optimization", type="primary")
 
-    if run_pareto and selected_patterns:
-        s_winter = active_eval.mean_winter_unshaded if active_eval else 1.0
-        h_irr = active_eval.heating_irradiance_wh_m2 if active_eval else 0.0
-        c_irr = active_eval.cooling_irradiance_wh_m2 if active_eval else 0.0
+    s_winter = active_eval.mean_winter_unshaded if active_eval else 1.0
+    h_irr = active_eval.heating_irradiance_wh_m2 if active_eval else 0.0
+    c_irr = active_eval.cooling_irradiance_wh_m2 if active_eval else 0.0
 
-        fig_p = go.Figure()
-        for pat in selected_patterns:
-            p_res = _cached_pareto(
-                pat.value,
-                win_w,
-                y_sill,
-                y_head,
-                wall_az,
-                preset_key.value,
-                s_winter,
-                h_irr,
-                c_irr,
-                frame_w_mm / 1000.0,
-            )
-            front = p_res.pareto_front
-            fig_p.add_trace(
-                go.Scatter(
-                    x=[c.u_w for c in front],
-                    y=[c.effective_vlt * 100.0 for c in front],
-                    mode="lines+markers",
-                    name=PATTERN_LABELS[pat],
-                    text=[
-                        f"{pat.value} ({c.nx}x{c.ny}, w={c.bar_w*1000:.0f}mm, l_g={c.l_g:.1f}m)"
-                        for c in front
-                    ],
-                    hovertemplate="%{text}<br>U_w: %{x:.3f} W/m²K<br>Eff. VLT: %{y:.1f}%<extra></extra>",
+    pareto_context_key = (
+        round(win_w, 4),
+        round(y_sill, 4),
+        round(y_head, 4),
+        round(wall_az, 2),
+        preset_key.value,
+        int(frame_w_mm),
+        round(w_cool, 3),
+        round(w_heat, 3),
+        round(s_winter, 4),
+        round(h_irr, 1),
+        round(c_irr, 1),
+        objective_mode,
+        tuple(p.value for p in selected_patterns),
+        bool(show_de_opt),
+    )
+
+    if run_pareto:
+        if not selected_patterns:
+            st.warning("Select at least one pattern to compare on the Pareto front.")
+        else:
+            fig_p = go.Figure()
+            for pat in selected_patterns:
+                p_res = _cached_pareto(
+                    pat.value,
+                    win_w,
+                    y_sill,
+                    y_head,
+                    wall_az,
+                    preset_key.value,
+                    s_winter,
+                    h_irr,
+                    c_irr,
+                    frame_w_mm / 1000.0,
+                    objective_mode,
+                    w_cool,
+                    w_heat,
                 )
+                front = p_res.pareto_front
+                xs = [
+                    c.u_w if objective_mode == "u_w" else c.net_daily_thermal_load_wh_m2
+                    for c in front
+                ]
+                x_unit = "W/m²K" if objective_mode == "u_w" else "Wh/m²·d"
+                x_label = "U_w" if objective_mode == "u_w" else "Q_net"
+                fig_p.add_trace(
+                    go.Scatter(
+                        x=xs,
+                        y=[c.effective_vlt * 100.0 for c in front],
+                        mode="lines+markers",
+                        name=PATTERN_LABELS[pat],
+                        text=[
+                            f"{pat.value} ({c.nx}x{c.ny}, w={c.bar_w*1000:.0f}mm, l_g={c.l_g:.1f}m, U_w={c.u_w:.2f})"
+                            for c in front
+                        ],
+                        hovertemplate=(
+                            f"%{{text}}<br>{x_label}: %{{x:.2f}} {x_unit}"
+                            "<br>Eff. VLT: %{y:.1f}%<extra></extra>"
+                        ),
+                    )
+                )
+                if show_de_opt:
+                    try:
+                        de_cand = _cached_de_opt(
+                            pat.value,
+                            win_w,
+                            y_sill,
+                            y_head,
+                            wall_az,
+                            preset_key.value,
+                            s_winter,
+                            h_irr,
+                            c_irr,
+                            frame_w_mm / 1000.0,
+                            objective_mode,
+                            w_cool,
+                            w_heat,
+                        )
+                        de_x = (
+                            de_cand.u_w
+                            if objective_mode == "u_w"
+                            else de_cand.net_daily_thermal_load_wh_m2
+                        )
+                        fig_p.add_trace(
+                            go.Scatter(
+                                x=[de_x],
+                                y=[de_cand.effective_vlt * 100.0],
+                                mode="markers",
+                                marker={"symbol": "star", "size": 14},
+                                name=f"{pat.value} DE ★",
+                                text=[
+                                    f"{pat.value} DE ({de_cand.nx}x{de_cand.ny}, w={de_cand.bar_w*1000:.1f}mm)"
+                                ],
+                                hovertemplate=(
+                                    f"%{{text}}<br>{x_label}: %{{x:.2f}} {x_unit}"
+                                    "<br>Eff. VLT: %{y:.1f}%<extra></extra>"
+                                ),
+                            )
+                        )
+                    except RuntimeError:
+                        pass
+
+            title_obj = (
+                "U_w" if objective_mode == "u_w" else "Coupled Net Thermal Load Q_net"
             )
-        fig_p.update_layout(
-            title="Pareto Front: Minimize U_w vs. Maximize Effective Daylight (τ_eff)",
-            xaxis_title="EN ISO 10077-1 Thermal Transmittance U_w [W/(m²·K)] (Lower is better)",
-            yaxis_title="Effective Daylight Transmittance τ_eff [%] (Higher is better)",
-            height=420,
-            margin={"l": 40, "r": 20, "t": 45, "b": 40},
-        )
-        st.session_state["pareto_fig"] = fig_p
+            xaxis_title = (
+                "EN ISO 10077-1 Thermal Transmittance U_w [W/(m²·K)] (Lower is better)"
+                if objective_mode == "u_w"
+                else "Eaves-Coupled Daily Net Thermal Load Q_net [Wh/(m²·day)] (Lower is better)"
+            )
+            fig_p.update_layout(
+                title=f"Pareto Front: Minimize {title_obj} vs. Maximize Effective Daylight (τ_eff)",
+                xaxis_title=xaxis_title,
+                yaxis_title="Effective Daylight Transmittance τ_eff [%] (Higher is better)",
+                height=420,
+                margin={"l": 40, "r": 20, "t": 45, "b": 40},
+            )
+            st.session_state["pareto_state"] = {
+                "context_key": pareto_context_key,
+                "fig": fig_p,
+            }
 
-    saved_fig = st.session_state.get("pareto_fig")
-    if saved_fig is not None:
-        st.plotly_chart(saved_fig, use_container_width=True)
+    saved_pareto = st.session_state.get("pareto_state")
+    if saved_pareto is not None:
+        if saved_pareto.get("context_key") == pareto_context_key:
+            st.plotly_chart(saved_pareto["fig"], use_container_width=True)
+        else:
+            st.warning(
+                "Site, window, glazing, pattern selection, or Pareto objective settings changed. "
+                "Click **Run Multi-Pattern Pareto Optimization** to refresh the chart."
+            )
 
+    st.divider()
 
-@st.fragment
-def render_infiltration_panel(
-    win_w: float,
-    y_sill: float,
-    y_head: float,
-) -> None:
-    """View 4: Infiltration (ACH50) Sensitivity vs. Window Conduction (isolated fragment)."""
-    win_h = y_head - y_sill
-    active_uw: float = float(st.session_state.get("active_lattice_uw", 2.40))
-
+    # ------------------------------------------------------------------
+    # View 4: Infiltration (ACH50) Sensitivity vs. Window Conduction
+    # ------------------------------------------------------------------
+    active_uw = metrics.u_w
     st.subheader("4. Infiltration (ACH50) Sensitivity vs. Window Conduction")
     st.caption(
         "Based on KIEAE blower-door field measurements of 16 Shin-Hanok houses "
@@ -697,8 +929,8 @@ def main() -> None:
     )
     st.title("ChanssalOpt — Parametric-Hanok Architectural Optimization System")
     st.caption(
-        "Closed-loop annual VSA/3D eaves shading + 6 Korean wallpaper-group lattices + "
-        "EN ISO 10077-1 thermal Pareto optimization + true-mm SVG / multi-layer DXF / modular 3D STL export."
+        "Closed-loop annual VSA/3D eaves shading + 11 authentic Korean traditional Changsal lattices "
+        "(pmm/cmm/p4m/p6m) + EN ISO 10077-1 thermal Pareto optimization + true-mm SVG / multi-layer DXF / modular 3D STL export."
     )
 
     with st.sidebar:
@@ -720,8 +952,13 @@ def main() -> None:
         pitch_deg = st.slider("Roof Drainage Pitch (°)", min_value=25.0, max_value=35.0, value=29.0, step=1.0)
 
         st.header("Solar & Thermal Settings")
-        w_cool = st.slider("Cooling Penalty Weight (Jun–Sep)", min_value=0.2, max_value=2.0, value=1.0, step=0.05)
-        w_heat = st.slider("Heating Benefit Weight (Nov–Feb)", min_value=0.2, max_value=2.0, value=0.65, step=0.05)
+        use_full_day = st.checkbox(
+            "Full-Day Solar Window (06:00–18:00)",
+            value=True,
+            help="Captures East morning and West afternoon peaks; uncheck for 09:00–15:00 benchmark window.",
+        )
+        w_cool = st.slider("Cooling Penalty Weight (Jun–Sep / SH Dec–Mar)", min_value=0.2, max_value=2.0, value=1.0, step=0.05)
+        w_heat = st.slider("Heating Benefit Weight (Nov–Feb / SH May–Aug)", min_value=0.2, max_value=2.0, value=0.65, step=0.05)
         preset_key = st.selectbox(
             "Glazing Preset",
             options=list(GlazingPresetKey),
@@ -730,14 +967,30 @@ def main() -> None:
         )
 
     render_macro_eaves_panel(
-        lat, lon, win_w, y_sill, y_head, wall_az, side_ext, w_cool, w_heat, pitch_deg
+        lat,
+        lon,
+        win_w,
+        y_sill,
+        y_head,
+        wall_az,
+        side_ext,
+        w_cool,
+        w_heat,
+        pitch_deg,
+        use_full_day,
     )
+    active_eval: AnnualSolarResult | None = st.session_state.get("active_eaves_eval")
     st.divider()
-    render_lattice_and_cad_panel(win_w, y_sill, y_head, preset_key)
-    st.divider()
-    render_pareto_panel(win_w, y_sill, y_head, wall_az, preset_key)
-    st.divider()
-    render_infiltration_panel(win_w, y_sill, y_head)
+    render_micro_workspace_panel(
+        win_w,
+        y_sill,
+        y_head,
+        wall_az,
+        preset_key,
+        w_cool,
+        w_heat,
+        active_eval,
+    )
 
 
 if __name__ == "__main__":

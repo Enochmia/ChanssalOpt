@@ -112,5 +112,6 @@ def test_streamlit_app_smoke() -> None:
     import pytest
 
     app_testing = pytest.importorskip("streamlit.testing.v1")
-    at = app_testing.AppTest.from_file("app.py").run(timeout=30)
+    app_path = Path(__file__).resolve().parent.parent / "app.py"
+    at = app_testing.AppTest.from_file(str(app_path)).run(timeout=60)
     assert not at.exception

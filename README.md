@@ -39,7 +39,7 @@ flowchart TD
     LS["lattice_symmetry.py: 11 Traditional Changsal Patterns (pmm, cmm, p4m, p6m), Edge Dedup, Frame Clip, unary_union"] -->|"Exact A_f, A_g, Boundary Perimeter l_g, wood_polygon"| TP
     LS -->|"Verified Polygons & Centerlines"| EXP["exporter.py: True-mm SVG (drawsvg) + 3-Layer DXF R2018 (ezdxf)"]
     LS -->|"Read-only wood_polygon (mm scaled)"| J3D["joinery_3d.py: Bed-Aware Tiling, Jumeokjang Dovetail & Banteok Half-Lap STL .zip"]
-    TP --> UI["app.py: Thin Streamlit Dashboard (@st.cache_data + @st.fragment) & cli.py Benchmark / Print3D CLI"]
+    TP --> UI["app.py: 4-Zone Cockpit & 2.5D Room Shadow Projection (@st.cache_data + @st.fragment) & cli.py"]
     EXP --> UI
     J3D --> UI
 ```
@@ -89,6 +89,12 @@ $$U_w = \frac{A_g U_g + A_f U_f + l_g \psi}{A_g + A_f}, \qquad Q_{\text{net}} = 
 - **Multi-Layer DXF R2018 (`ezdxf`):** `$INSUNITS = 4` (mm) 기준으로 `FRAME`, `LATTICE_CUT`, `CENTERLINE` 3개 레이어를 분리합니다.
 - **모듈형 전통 결구 3D STL (`joinery_3d.py`):** 180×180 mm 소형 FDM 베드(A1 Mini 등)에서도 전체 창살을 분할 출력해 접착제 없이 조립하도록 주먹장(`sliding_dovetail`, 0° 오버행 무서포트)과 반턱+주먹장 Z-잠금(`halflap_dovetail`, 대칭 3단 슬랩 압출로 다중 타일 중간 셀까지 양의 Z-클리어런스 보장)을 생성하고 `assembly_manifest.json`과 함께 `.zip`으로 묶어줍니다.
 
+### 3.5 4-Zone 콕핏 대시보드 & 2.5D 실내 채광·그림자 투영 ([`app.py`](./app.py))
+- **Zone A (좌측 사이드바):** 대지·절기·태양 시각(`08:00–16:00`), 창호/창살 기본 설정, 목표 $U_w$·채광률 제약 기반 자동 최적화 탐색 폼(`st.form`).
+- **Zone B (상단 KPI 텔레메트리):** 유효 채광률(Eff. VLT), ISO 10077-1 $U_w$, 창 크기·비례, 실시간 태양 고도·직사광 차폐율을 상시 표시합니다.
+- **Zone C (중앙 4개 탭 뷰포트):** (1) **2.5D 실내 채광·그림자 투영**(`go.Mesh3d` 한옥 공간 + 아핀 변환으로 투영된 창살 바닥 그림자 + `aspectmode="data"`), (2) 2D 입면도 SVG & 처마 단면·월별 일사량, (3) 다중 문양 파레토 프런트 & `ACH50` 침기 분석, (4) SVG/DXF/3D STL 내보내기.
+- **Zone D (세부 튜닝 서랍):** `nx`/`ny`/`bar_w`/창살 깊이, 창호·기밀 프리셋, 수동 처마 오버라이드 및 일사 가중치를 `st.expander`로 분리했습니다.
+
 ---
 
 ## 4. Quick Start & Reproducibility / 설치 및 실행 방법
@@ -126,7 +132,7 @@ python -m parametric_hanok benchmark --export-dir ./out_cad
 # 3. 180x180 mm 3D 프린터 베드용 귀갑살(p6m) 모듈형 주먹장 STL 패키지 생성
 python -m parametric_hanok print3d --pattern p6m --scale 0.25 --mode sliding_dovetail --out ./out_stl.zip
 
-# 4. 전체 자동화 테스트 스위트 실행 (Python 3.11 / 3.12 기준 63 passed)
+# 4. 전체 자동화 테스트 스위트 실행 (Python 3.11 / 3.12 기준 65 passed)
 pytest -v
 ```
 
@@ -183,7 +189,7 @@ ChanssalOpt/
 │   ├── exporter.py                     # True-mm drawsvg SVG & 3-layer ezdxf DXF R2018 exporter
 │   ├── joinery_3d.py                   # Bed-aware tiling, Jumeokjang/Banteok 3D STL .zip & assembly manifest
 │   └── cli.py                          # `benchmark` and `print3d` CLI subcommands
-└── tests/                              # 63 automated unit & integration tests (pytest)
+└── tests/                              # 65 automated unit & integration tests (pytest)
 ```
 
 ### 구현 범위 구분 (Implementation Scope Boundary)

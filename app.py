@@ -506,6 +506,7 @@ def render_micro_workspace_panel(
             index=0,
         )
         def_nx, def_ny, min_nx, min_ny = PATTERN_DEFAULT_CELLS[selected_pattern]
+        is_hex = selected_pattern.wallpaper_group == "p6m"
         nx = st.slider(
             "Horizontal Cells (nx)",
             min_value=min_nx,
@@ -521,7 +522,15 @@ def render_micro_workspace_panel(
             value=def_ny,
             step=1,
             key=f"ny_{selected_pattern.value}",
+            disabled=is_hex,
+            help=(
+                "Hexagonal/triangular (p6m) lattices tile isotropically from nx; vertical rows adjust automatically."
+                if is_hex
+                else None
+            ),
         )
+        if is_hex:
+            st.caption("ℹ Hexagonal/triangular (p6m) patterns derive vertical pitch isotropically from nx.")
         bar_w_mm = st.slider("Lattice Bar Width w (mm)", min_value=12, max_value=35, value=18, step=1)
         frame_w_mm = st.slider("Outer Ulgeomi Frame (mm)", min_value=25, max_value=60, value=40, step=5)
         show_cl = st.checkbox("Show Joinery Centerlines", value=False)

@@ -3,7 +3,8 @@
 **Project Execution & Engineering Blueprint (v2 — Audit-Revised Baseline)**
 
 > **License:** MIT License ([`LICENSE`](./LICENSE))  
-> **Third-Party Notices:** See Section 6 (BSD-3-Clause, Apache-2.0, and GEOS LGPL-2.1 attribution)
+> **Third-Party Notices:** See Section 6 (BSD-3-Clause, Apache-2.0, and GEOS LGPL-2.1 attribution)  
+> **Document Scope Note:** This blueprint captures the initial v2 architectural design baseline (6 core wallpaper groups). The final implemented scope—expanded to 11 traditional Korean *Changsal* patterns, a 4-Zone Streamlit cockpit with 2.5D solar shadow projection, and verified CAD/3D STL outputs—is documented in [`README.md`](./README.md).
 
 ---
 

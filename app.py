@@ -23,12 +23,18 @@ from __future__ import annotations
 
 import base64
 import math
+from pathlib import Path
+import sys
 from typing import Any
 
 import plotly.graph_objects as go
 from shapely.geometry import LineString, Polygon, box
 from shapely.geometry.polygon import orient
 import streamlit as st
+
+_SRC_DIR = Path(__file__).resolve().parent / "src"
+if _SRC_DIR.is_dir() and str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
 
 from parametric_hanok.exporter import export_dxf_bytes, render_svg_string
 from parametric_hanok.lattice_symmetry import (

@@ -115,3 +115,74 @@ def test_streamlit_app_smoke() -> None:
     app_path = Path(__file__).resolve().parent.parent / "app.py"
     at = app_testing.AppTest.from_file(str(app_path)).run(timeout=60)
     assert not at.exception
+
+
+def test_25d_shadow_projection_guardrails_and_seasons() -> None:
+    """Verify 2.5D floor shadow projection handles guardrails, winter sunlight, and deep summer eaves."""
+    import importlib.util
+    import pytest
+    from parametric_hanok.sun_eaves import EavesGeom, WindowGeom
+
+    pytest.importorskip("streamlit")
+    pytest.importorskip("plotly")
+
+    app_path = Path(__file__).resolve().parent.parent / "app.py"
+    spec = importlib.util.spec_from_file_location("chanssal_app", app_path)
+    assert spec is not None and spec.loader is not None
+    app_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(app_mod)
+
+    win = WindowGeom(width=1.0, y_sill=0.4, y_head=1.9, wall_azimuth=180.0)
+    geom = build_lattice_geometry(
+        pattern=PatternType.JEONG_JA_SAL,
+        window_w=1.0,
+        window_h=1.5,
+        frame_w=0.04,
+        nx=4,
+        ny=6,
+        bar_w=0.018,
+    )
+    eaves = EavesGeom(projection=1.10, clearance=0.30, side_left=0.30, side_right=0.30)
+
+    # Guardrail 1: low altitude <= 2 deg or behind facade -> no direct sun
+    low = app_mod.project_lattice_shadows_to_floor(
+        geom, win, eaves, altitude_deg=1.5, rel_azimuth_deg=0.0, room_x_bounds=(-0.85, 1.85), room_depth=3.6
+    )
+    assert not low["has_direct_sun"]
+
+    behind = app_mod.project_lattice_shadows_to_floor(
+        geom, win, eaves, altitude_deg=35.0, rel_azimuth_deg=95.0, room_x_bounds=(-0.85, 1.85), room_depth=3.6
+    )
+    assert not behind["has_direct_sun"]
+
+    # Guardrail 2: high summer noon with deep eaves -> 100% shaded -> no direct floor patch
+    summer_noon = app_mod.project_lattice_shadows_to_floor(
+        geom, win, eaves, altitude_deg=75.9, rel_azimuth_deg=0.0, room_x_bounds=(-0.85, 1.85), room_depth=3.6
+    )
+    assert not summer_noon["has_direct_sun"]
+
+    # Winter noon (29 deg): deep indoor sunlight + projected lattice shadows on floor
+    winter_noon = app_mod.project_lattice_shadows_to_floor(
+        geom, win, eaves, altitude_deg=29.0, rel_azimuth_deg=0.0, room_x_bounds=(-0.85, 1.85), room_depth=3.6
+    )
+    assert winter_noon["has_direct_sun"]
+    assert len(winter_noon["sunlit_floor_polys"]) >= 1
+    sh_x, sh_y, sh_z = winter_noon["shadow_lines_xyz"]
+    assert len(sh_x) > 10 and len(sh_x) == len(sh_y) == len(sh_z)
+
+
+def test_streamlit_app_interactive_controls() -> None:
+    """Verify KPI metrics render and changing solar hour / pattern does not crash or raise KeyError."""
+    import pytest
+
+    app_testing = pytest.importorskip("streamlit.testing.v1")
+    app_path = Path(__file__).resolve().parent.parent / "app.py"
+    at = app_testing.AppTest.from_file(str(app_path)).run(timeout=60)
+    assert not at.exception
+    assert len(at.metric) >= 4
+
+    at.slider(key="sim_hour").set_value(10).run(timeout=60)
+    assert not at.exception
+
+    at.selectbox(key="pattern").select(PatternType.GWIGAP_SAL).run(timeout=60)
+    assert not at.exception

@@ -15,16 +15,15 @@
 
 ## 1. Demo Preview / 실행 데모 미리보기
 
-> 로컬에서 `streamlit run app.py` 실행 후 아래 슬롯에 OBS 녹화 GIF 및 CAD/3D 슬라이서 캡처를 `docs/assets/` 경로로 추가할 수 있습니다.
-> *(Drop OBS recordings/screenshots into `docs/assets/` and uncomment the blocks below to display live media directly on GitHub.)*
-
-<!--
-### Interactive Streamlit Dashboard (Macro Eaves -> Micro Lattice -> Coupled Pareto -> ACH50)
+### Interactive Streamlit Cockpit (`4-Zone` Workflow & Real-Time `2.5D` Solar Projection)
 ![ChanssalOpt Dashboard Demo](./docs/assets/demo_dashboard.gif)
 
-### Fabrication Outputs: True-mm SVG / Multi-Layer DXF / Modular Jumeokjang STL
+| `2.5D` Indoor Sunlight & Changsal Shadow View (`Tab 1`) | `2D` Precision SVG Elevation & Eaves Cross-Section (`Tab 2`) |
+| :---: | :---: |
+| ![2.5D Indoor Sunlight & Changsal Shadow](./docs/assets/cockpit_25d_shadow.png) | ![2D Precision SVG Elevation & Eaves Section](./docs/assets/elevation_eaves_2d.png) |
+
+### Fabrication Outputs: Multi-Layer DXF (LibreCAD) & Modular Jumeokjang STL (Open3D)
 ![ChanssalOpt CAD & 3D Joinery Preview](./docs/assets/cad_3d_preview.png)
--->
 
 ---
 
@@ -169,6 +168,23 @@ pytest -v
 | 10.0 | 0.50 | 280.7 | 114.9 | 0.41x |
 | 25.0 | 1.25 | 280.7 | **287.4** | **1.02x** |
 | 45.0 | 2.25 | 280.7 | **517.3** | **1.84x** |
+
+### 5.4 CAD 일괄 내보내기 및 3D 프린팅 STL 검증 결과
+*(Verified on Windows Python 3.11.18: `pytest -v` -> `65 passed, 22 warnings in 46.41s`)*
+
+1. **`benchmark --export-dir ./out_cad` (6 Core Wallpaper Patterns, 12 SVG/DXF Files)**
+
+| Pattern | Exported SVG & DXF | Single-Polygon Connected (`connected`) | Thermal Bridge Perimeter ($l_g$) |
+| :--- | :--- | :---: | ---: |
+| `pmm` | `chanssal_pmm.svg`, `chanssal_pmm.dxf` | `True` | `40.09 m` |
+| `cmm_sutdae` | `chanssal_cmm_sutdae.svg`, `chanssal_cmm_sutdae.dxf` | `True` | `54.92 m` |
+| `p4m` | `chanssal_p4m.svg`, `chanssal_p4m.dxf` | `True` | `21.03 m` |
+| `p4m_diag` | `chanssal_p4m_diag.svg`, `chanssal_p4m_diag.dxf` | `True` | `32.39 m` |
+| `p4` | `chanssal_p4.svg`, `chanssal_p4.dxf` | `True` | `78.64 m` |
+| `p6m` | `chanssal_p6m.svg`, `chanssal_p6m.dxf` | `True` | `24.27 m` |
+
+2. **`print3d --pattern p6m --scale 0.25 --out ./out_stl.zip`**
+   - Output: `Exported 6 modular STL tiles (3x2 grid, mode=sliding_dovetail, all_watertight=True) to out_stl.zip`
 
 ---
 
